@@ -1,0 +1,38 @@
+[project]
+name = "raglens"
+version = "0.1.0"
+description = "Local retrieval-augmented question answering for the vLLM codebase"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fire>=0.7,<1",
+    "pydantic>=2.10,<3",
+    "torch>=2.6,<3",
+    "tqdm>=4.66,<5",
+    "transformers>=4.51,<5",
+]
+
+[dependency-groups]
+dev = [
+    "flake8>=7,<8",
+    "mypy>=1.14,<2",
+    "pytest>=8,<10",
+    "types-tqdm",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.mypy]
+exclude = '(^|/)(data|\.venv)/'
+
+[[tool.mypy.overrides]]
+module = ["torch.*", "transformers.*"]
+follow_imports = "skip"
