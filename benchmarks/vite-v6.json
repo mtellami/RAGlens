@@ -1,0 +1,25 @@
+{
+  "commit": "814120f2ad387ca3d1e16c7dd403b04ca4b97f75",
+  "questions": [
+    {"group": "docs", "path": "docs/guide/assets.md", "start": 6, "end": 19, "question": "How does importing a static image return a URL that works in development and production?"},
+    {"group": "docs", "path": "docs/guide/env-and-mode.md", "start": 125, "end": 140, "question": "Which mode is used by default for vite dev and vite build, and how can I choose a different mode?"},
+    {"group": "docs", "path": "docs/guide/features.md", "start": 265, "end": 277, "question": "How can I use a CSS Module stylesheet and get an object of the generated classes?"},
+    {"group": "docs", "path": "docs/guide/features.md", "start": 395, "end": 406, "question": "Can I use named imports for root fields in a JSON file?"},
+    {"group": "docs", "path": "docs/guide/features.md", "start": 408, "end": 425, "question": "How do I import multiple modules using a glob pattern?"},
+    {"group": "docs", "path": "docs/guide/features.md", "start": 593, "end": 601, "question": "How deep can a variable filename go when using a dynamic import?"},
+    {"group": "docs", "path": "docs/guide/dep-pre-bundling.md", "start": 28, "end": 37, "question": "How does Vite automatically discover dependencies to pre-bundle when starting from a cold cache?"},
+    {"group": "docs", "path": "docs/config/server-options.md", "start": 45, "end": 57, "question": "What happens when the default dev server port 5173 is already in use?"},
+    {"group": "docs", "path": "docs/config/shared-options.md", "start": 92, "end": 105, "question": "Should replacements in resolve.alias be absolute or relative filesystem paths?"},
+    {"group": "docs", "path": "docs/config/build-options.md", "start": 77, "end": 83, "question": "Which setting changes the dist output directory of a production build?"},
+    {"group": "code", "path": "packages/vite/src/node/env.ts", "start": 17, "end": 31, "question": "Where does loadEnv set its default prefix and reject local as a mode name?"},
+    {"group": "code", "path": "packages/vite/src/node/env.ts", "start": 75, "end": 86, "question": "What code normalizes envPrefix and rejects an empty string prefix?"},
+    {"group": "code", "path": "packages/vite/src/node/utils.ts", "start": 225, "end": 228, "question": "Which helper converts Windows separators before applying POSIX path normalization?"},
+    {"group": "code", "path": "packages/vite/src/node/utils.ts", "start": 1255, "end": 1266, "question": "How does normalizeAlias convert an alias object to an array?"},
+    {"group": "code", "path": "packages/vite/src/node/server/index.ts", "start": 408, "end": 413, "question": "Where is the exported createServer function that delegates to the internal server constructor?"},
+    {"group": "code", "path": "packages/vite/src/node/server/environment.ts", "start": 50, "end": 59, "question": "Where does the DevEnvironment class declare its moduleGraph and pluginContainer fields?"},
+    {"group": "code", "path": "packages/vite/src/node/server/transformRequest.ts", "start": 67, "end": 79, "question": "Where does transformRequest check whether the dev server environment is closing?"},
+    {"group": "code", "path": "packages/vite/src/node/server/searchRoot.ts", "start": 63, "end": 76, "question": "Which function walks up directories to locate a workspace root with a nearest package root fallback?"},
+    {"group": "code", "path": "packages/vite/src/node/server/ws.ts", "start": 89, "end": 101, "question": "Where is createWebSocketServer implemented and how does it turn off HMR when configured?"},
+    {"group": "code", "path": "packages/vite/src/node/config.ts", "start": 1632, "end": 1645, "question": "What does loadConfigFromFile use as its default configRoot?"}
+  ]
+}

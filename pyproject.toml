@@ -1,19 +1,26 @@
 [project]
 name = "raglens"
 version = "0.1.0"
-description = "Local retrieval-augmented question answering for the vLLM codebase"
+description = "Local retrieval-augmented codebase exploration"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "fastapi>=0.115,<1",
     "fire>=0.7,<1",
+    "pathspec>=0.12,<2",
     "pydantic>=2.10,<3",
     "torch>=2.6,<3",
     "tqdm>=4.66,<5",
     "transformers>=4.51,<5",
+    "tree-sitter>=0.25,<0.26",
+    "tree-sitter-javascript>=0.25,<0.26",
+    "tree-sitter-typescript>=0.23,<0.24",
+    "uvicorn>=0.34,<1",
 ]
 
 [dependency-groups]
 dev = [
     "flake8>=7,<8",
+    "httpx>=0.28,<1",
     "mypy>=1.14,<2",
     "pytest>=8,<10",
     "types-tqdm",
@@ -32,6 +39,9 @@ explicit = true
 
 [tool.mypy]
 exclude = '(^|/)(data|\.venv)/'
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [[tool.mypy.overrides]]
 module = ["torch.*", "transformers.*"]

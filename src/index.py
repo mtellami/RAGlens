@@ -1,5 +1,6 @@
 """Build and query a local SQLite FTS5 index."""
 
+import hashlib
 import os
 import re
 import sqlite3
@@ -12,6 +13,7 @@ from tqdm import tqdm
 
 from .chunks import split_chunks
 from .models import MinimalSource
+from .symbols import SCRIPT_SUFFIXES, SYMBOL_SCHEMA, source_symbols
 
 INDEX_NAME = "index.sqlite3"
 _SUFFIXES = {".py", ".md", ".txt"}
@@ -53,13 +55,18 @@ def read_source(path: Path) -> str:
     return path.read_bytes().decode("utf-8")
 
 
-def _files(root: Path) -> list[Path]:
+def source_file_id(path: str) -> str:
+    """Provide an opaque stable ID for a repository-relative path."""
+    return hashlib.sha256(path.encode()).hexdigest()
+
+
+def _files(root: Path, suffixes: set[str]) -> list[Path]:
     """Select regular supported files in a stable order."""
     if not root.is_dir():
         raise ValueError(f"corpus directory does not exist: {root}")
     files = sorted(
         path for path in root.rglob("*")
-        if path.suffix.lower() in _SUFFIXES
+        if path.suffix.lower() in suffixes
         and path.is_file() and not path.is_symlink()
     )
     if not files:
@@ -67,25 +74,44 @@ def _files(root: Path) -> list[Path]:
     return files
 
 
-def build_index(raw: Path, processed: Path, limit: int) -> int:
+def build_index(
+    raw: Path, processed: Path, limit: int, *, managed: bool = False,
+) -> int:
     """Build a replacement database and atomically publish it."""
-    files = _files(raw)
+    files = _files(raw, _SUFFIXES | SCRIPT_SUFFIXES if managed else _SUFFIXES)
     processed.mkdir(parents=True, exist_ok=True)
     count = 0
     with tempfile.TemporaryDirectory(dir=processed) as temporary:
         database = Path(temporary) / INDEX_NAME
         with closing(sqlite3.connect(database)) as conn, conn:
             conn.executescript(_SCHEMA)
+            if managed:
+                conn.executescript(SYMBOL_SCHEMA)
             for path in tqdm(files, desc="Indexing", unit="file"):
                 try:
                     text = read_source(path)
                 except UnicodeDecodeError:
                     tqdm.write(f"Skipped non-UTF-8 source: {path}")
                     continue
-                relative = Path(os.path.relpath(path)).as_posix()
+                relative = (
+                    path.relative_to(raw).as_posix() if managed
+                    else Path(os.path.relpath(path)).as_posix()
+                )
+                suffix = path.suffix.lower()
+                if managed:
+                    file_id = source_file_id(relative)
+                    conn.execute(
+                        "INSERT INTO files VALUES (?, ?)", (file_id, relative)
+                    )
+                    conn.executemany(
+                        "INSERT INTO symbols VALUES (?, ?, ?, ?, ?)",
+                        ((symbol.name, file_id, symbol.start, symbol.end,
+                          symbol.kind)
+                         for symbol in source_symbols(text, suffix)),
+                    )
                 path_tokens = " ".join(_tokens(relative))
                 rows = []
-                for chunk in split_chunks(text, path.suffix.lower(), limit):
+                for chunk in split_chunks(text, suffix, limit):
                     count += 1
                     rows.append((
                         count, relative, chunk.start, chunk.end,

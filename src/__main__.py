@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 from tqdm import tqdm
 
 from .evaluation import ReferenceDataset, recall
+from .explorer import AnswerResults, Explorer
 from .generation import DEFAULT_MODEL, Generator
 from .index import build_index, open_index, search
 from .models import (
@@ -23,6 +24,7 @@ from .models import (
     StudentSearchResultsAndAnswer,
     UnansweredQuestion,
 )
+from .repositories import DEFAULT_WORKSPACE, RepositoryStore
 
 _RAW = "data/raw"
 _PROCESSED = "data/processed"
@@ -107,6 +109,7 @@ def index(
 def search_one(
     query: str, k: int = 5, index_directory: str = _PROCESSED,
     output_path: str = f"{_OUTPUT}/search_results/single.json",
+    snapshot_id: str | None = None, workspace: str = DEFAULT_WORKSPACE,
 ) -> None:
     """Write ranked source spans for one question.
 
@@ -115,8 +118,16 @@ def search_one(
         k: Maximum number of ranked spans.
         index_directory: Directory containing the SQLite database.
         output_path: Destination JSON file.
+        snapshot_id: ID returned by import_repo.
+        workspace: Directory containing managed snapshots.
     """
     _validate_k(k)
+    if snapshot_id is not None:
+        explorer = Explorer(RepositoryStore(Path(workspace)))
+        _write_json(Path(output_path), explorer.query(
+            snapshot_id, str(query), k,
+        ))
+        return
     question = UnansweredQuestion(question=str(query))
     with open_index(Path(index_directory)) as conn:
         row = _lookup(conn, question, k)
@@ -155,6 +166,7 @@ def answer(
     query: str, k: int = 5, index_directory: str = _PROCESSED,
     raw_directory: str = _RAW, model: str = DEFAULT_MODEL,
     output_path: str = f"{_OUTPUT}/search_results_and_answer/single.json",
+    snapshot_id: str | None = None, workspace: str = DEFAULT_WORKSPACE,
 ) -> None:
     """Retrieve evidence and generate one answer locally.
 
@@ -165,8 +177,19 @@ def answer(
         raw_directory: Directory containing the original source files.
         model: Hugging Face model name or local model directory.
         output_path: Destination JSON file.
+        snapshot_id: ID returned by import_repo.
+        workspace: Directory containing managed snapshots.
     """
     _validate_k(k)
+    if snapshot_id is not None:
+        explorer = Explorer(RepositoryStore(Path(workspace)))
+        search_results = explorer.query(snapshot_id, str(query), k)
+        _write_json(Path(output_path), AnswerResults(
+            snapshot_id=search_results.snapshot_id,
+            question=search_results.question, sources=search_results.sources,
+            answer=explorer.answer(search_results, Generator(model)),
+        ))
+        return
     question = UnansweredQuestion(question=str(query))
     with open_index(Path(index_directory)) as conn:
         row = _lookup(conn, question, k)
@@ -229,6 +252,27 @@ def evaluate(
     ))
 
 
+def import_repo(
+    source: str, ref: str | None = None, workspace: str = DEFAULT_WORKSPACE,
+) -> None:
+    """Import a local folder or public GitHub URL and print its snapshot."""
+    store = RepositoryStore(Path(workspace))
+    snapshot = store.import_source(
+        str(source), ref, lambda step: print(step, file=sys.stderr),
+    )
+    print(snapshot.model_dump_json(indent=2))
+
+
+def serve(
+    port: int = 8000, workspace: str = DEFAULT_WORKSPACE,
+    model: str = DEFAULT_MODEL,
+) -> None:
+    """Start the repository explorer on the local machine."""
+    from web.server import serve as serve_web
+
+    serve_web(Path(workspace), model, port)
+
+
 def main() -> None:
     """Dispatch public commands and report failures without tracebacks."""
     try:
@@ -239,9 +283,11 @@ def main() -> None:
             "answer": answer,
             "answer_dataset": answer_dataset,
             "evaluate": evaluate,
+            "import_repo": import_repo,
+            "serve": serve,
         })
     except (ImportError, OSError, RuntimeError, sqlite3.Error, ValueError,
-            TypeError, OverflowError) as error:
+            TypeError, OverflowError, KeyError) as error:
         print(f"Error: {error}", file=sys.stderr)
         raise SystemExit(1) from None
 

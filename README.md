@@ -1,76 +1,108 @@
-*This project has been created as part of the 42 curriculum by mtellami.*
-
 # RAGlens
 
-## Description
+![RAGlens banner](assets/raglens-readme.svg)
 
-RAGlens answers questions about the vLLM 0.10.1 codebase. It indexes the
-supplied source and documentation, ranks source excerpts with BM25, and
-passes the excerpts to a local Qwen3 model. The CLI writes JSON with exact
-source locations so the supplied Moulinette can grade retrieval separately
-from answer generation.
+RAGlens is a local tool for exploring codebases through search and
+questions. It indexes source files and documentation, ranks relevant
+excerpts with BM25, and uses Qwen3 to answer from those excerpts. Search
+and answer results include file paths and exact character spans so you
+can inspect the evidence.
 
-## Instructions
+## Getting started
 
-From the repository root, run `make install` to install the locked
-dependencies with uv and Python 3.12. The default inference stack uses CPU
+Install Git and uv, then run `uv sync` from the repository root to install
+the locked dependencies with Python 3.12. The default inference stack uses CPU
 PyTorch on Linux. Allow several gigabytes for the environment and model cache.
 Qwen weights download on the first answer that has retrieved evidence. To use
 the model offline after that download, set `HF_HUB_OFFLINE=1`. The `--model`
 option also accepts a local Hugging Face model directory.
 
-Place the three assignment ZIP files in `data/starter/` and unpack them.
+### Explore in the browser
+
+Install Node.js 22.12 or newer with npm. Run the command below to install and
+build the frontend and start the local server. Open
+[RAGlens](http://127.0.0.1:8000).
 
 ```sh
-mkdir -p data/raw data/datasets data/grader
-unzip -q data/starter/vllm-0.10.1.zip -d data/raw
-unzip -q data/starter/datasets_public.zip -d data
-mv data/datasets_public/public/AnsweredQuestions data/datasets/
-mv data/datasets_public/public/UnansweredQuestions data/datasets/
-unzip -q data/starter/moulinette.zip -d data/grader
+make web
 ```
 
-Keep the `data/raw/vllm-0.10.1/` prefix when running the grader. Moulinette
-compares source paths character for character. Use the Ubuntu or Fedora
-executable supplied for your evaluation machine, and make it executable
-with `chmod +x` if needed.
+To use a different port, run `make web ARGS='--port 8080'`.
 
-## Example usage
+Paste a public GitHub repository URL, optionally enter a branch or tag, and
+select **Import repository**. Select the snapshot, then ask a question or
+choose **Search only**. Click a result or citation to see the relevant lines.
+GitHub snapshots link to the file at the exact imported commit. Use the
+**Symbols** panel to look up definitions and find candidate references by name
+in Python, JavaScript, JSX, TypeScript, and TSX.
+
+Add a local folder through the CLI, then use **Refresh snapshots** in the
+browser. Local imports capture current edits and non-ignored new files.
 
 ```sh
-uv run python -m src index --max_chunk_size 2000
-uv run python -m src search 'How do I configure LoRA?' --k 5
-uv run python -m src answer 'How do I configure LoRA?' --k 5
-
-dataset=dataset_docs_public.json
-questions=data/datasets/UnansweredQuestions
-references=data/datasets/AnsweredQuestions
-results=data/output/search_results/UnansweredQuestions
-answers=data/output/search_results_and_answer/UnansweredQuestions
-
-uv run python -m src search_dataset --dataset_path "$questions/$dataset" \
-  --k 10 --save_directory "$results"
-uv run python -m src evaluate --student_search_results_path "$results/$dataset" \
-  --dataset_path "$references/$dataset"
-data/grader/moulinette-ubuntu evaluate_student_search_results \
-  "$results/$dataset" "$references/$dataset" --k 10 --max_context_length 2000
-uv run python -m src answer_dataset \
-  --student_search_results_path "$results/$dataset" --save_directory "$answers"
+uv run python -m src import_repo /path/to/checkout
 ```
 
-Use `dataset_code_public.json` for the code questions. Batch output retains
-the input filename. Use separate output directories for the two dataset
-variants. The single-query commands write `single.json` in their respective
-output directories by default. Override individual output files with
-`--output_path`, the corpus with `--raw_directory`, and the index location with
-`--index_directory` on commands that use them. Paths are interpreted from the
-repository root. Use `--batch_size 1` to lower memory use during batch inference.
+### Use snapshots from the CLI
 
-`make lint` runs flake8 and mypy with the required flags. To run or debug a CLI
-command through Make, use `make run ARGS='search LoRA --k 5'` or
-`make debug ARGS='search LoRA --k 5'`. `make clean` clears development caches.
+```sh
+uv run python -m src import_repo https://github.com/vitejs/vite --ref v6.0.0
+snapshot_id=PASTE_SNAPSHOT_ID_HERE
+uv run python -m src search 'Where does Vite load environment variables?' \
+  --snapshot_id "$snapshot_id"
+uv run python -m src answer 'Where does Vite load environment variables?' \
+  --snapshot_id "$snapshot_id"
+```
+
+Snapshots live under `data/workspace/`. Pass the same `--workspace` to
+`import_repo`, `serve`, and snapshot queries to use a different directory.
+Each snapshot has its own index and copies of the indexed files. Reimporting
+changed source creates a new snapshot. GitHub imports support public HTTPS
+repositories. Imports include supported UTF-8 source and documentation files
+up to 2 MiB each, with a 64 MiB total source limit.
+
+### Use a standalone index
+
+Use an existing local checkout or clone one with Git. This example uses
+[vLLM v0.10.1](https://github.com/vllm-project/vllm/releases/tag/v0.10.1),
+the repository used for the benchmark below. Skip the clone if you already
+have the checkout.
+
+```sh
+mkdir -p data/raw
+git clone --depth 1 --branch v0.10.1 https://github.com/vllm-project/vllm.git \
+  data/raw/vllm-0.10.1
+
+uv run python -m src index --raw_directory data/raw/vllm-0.10.1 \
+  --index_directory data/processed/vllm
+uv run python -m src search 'How do I configure LoRA?' --k 5 \
+  --index_directory data/processed/vllm
+uv run python -m src answer 'How do I configure LoRA?' --k 5 \
+  --index_directory data/processed/vllm --raw_directory data/raw/vllm-0.10.1
+```
+
+The standalone indexer accepts Python, Markdown, and plain-text files. Give
+each checkout its own `--index_directory` and keep its source available at
+the same path for answer generation.
+
+Single-query commands write `single.json` under `data/output/search_results/`
+or `data/output/search_results_and_answer/`. Override the file with
+`--output_path`. For batch use, `search_dataset` reads a question dataset,
+`answer_dataset` reads saved search results, and `evaluate` compares those
+results with reference source spans. Pass `-- --help` after a command to see
+its options.
+
+`make lint` runs flake8 and mypy. To run or debug a CLI command through Make,
+use `make run ARGS='search LoRA --k 5'` or `make debug ARGS='search LoRA --k 5'`.
+`make clean` clears development caches. Run `uv run pytest` for the offline
+explorer tests.
 
 ## System architecture
+
+The indexing, search, and answer services live in [`src/`](src/).
+The browser interface lives in [`web/`](web/) and calls those same services.
+FastAPI serves the React and Tailwind page built from
+[`web/frontend/`](web/frontend/).
 
 The indexer stores source coordinates and searchable tokens in SQLite.
 Search joins ranked chunks to their original paths and spans. Pydantic
@@ -106,8 +138,18 @@ without loading the model.
 
 ## Performance analysis
 
-Official Moulinette results with 2,000-character chunks on the supplied
-public datasets, measured on a Linux machine with an Intel Core i7-8665U.
+The explorer retrieved the expected span in its top five results for 15 of 20
+questions on Vite v6.0.0. Docs recall@5 was 70% and code recall@5 was 80%.
+Median retrieval latency was 8.1 ms, with a 10.6 ms p95 on the machine below.
+The benchmark covers retrieval, including source excerpts and line ranges.
+
+```sh
+uv run python -m src import_repo https://github.com/vitejs/vite --ref v6.0.0
+uv run python -m benchmarks.vite
+```
+
+Baseline results for vLLM v0.10.1 with 2,000-character chunks, measured on
+a Linux machine with an Intel Core i7-8665U.
 
 | Dataset | Questions | Recall@1 | Recall@3 | Recall@5 | Recall@10 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -125,7 +167,7 @@ The default keeps the wider excerpts and the higher docs recall@5.
 
 ## Challenges faced
 
-Parsing source structure while preserving grader offsets required keeping the
+Parsing source structure while preserving exact offsets required keeping the
 original decoded text separate from search normalization. Small structural
 blocks can share the same identifiers, so overlapping results are filtered
 after ranking. Qwen can still misread an excerpt or make unsupported claims,
@@ -137,8 +179,3 @@ so answer examples should be checked against the saved source spans.
 - [Python AST](https://docs.python.org/3/library/ast.html)
 - [Qwen3-0.6B model card](https://huggingface.co/Qwen/Qwen3-0.6B)
 - [uv and PyTorch](https://docs.astral.sh/uv/guides/integration/pytorch/)
-- [Assignment requirements](assets/requirements.pdf)
-
-AI assistance was used to interpret the brief, plan the pipeline, write
-the Python implementation, add local regression checks, run the evaluator,
-and draft this README.
