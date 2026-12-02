@@ -14,8 +14,9 @@
 }
 
 @layer base {
-  :root { color-scheme: dark; }
+  :root { color-scheme: dark; scrollbar-gutter: stable; }
   body { @apply bg-canvas text-content; }
+  body:has(dialog[open]) { overflow: hidden; }
   :focus-visible { @apply outline-2 outline-offset-2 outline-accent; }
 }
 
@@ -29,7 +30,54 @@
   .field {
     @apply w-full min-w-0 rounded-md border border-edge bg-canvas px-3 py-2 text-base text-content placeholder:text-muted/80 sm:text-sm;
   }
+  .toggle-track {
+    @apply relative h-5 w-9 shrink-0 rounded-full bg-edge transition-colors motion-reduce:transition-none;
+  }
+  .toggle-track::after {
+    content: "";
+    @apply absolute top-0.5 left-0.5 size-4 rounded-full bg-content transition-transform motion-reduce:transition-none;
+  }
+  .toggle-input:checked + .toggle-track { @apply bg-accent; }
+  .toggle-input:checked + .toggle-track::after { transform: translateX(1rem); }
+  .toggle-input:focus-visible + .toggle-track { @apply outline-2 outline-offset-2 outline-accent; }
   .section-title {
     @apply mb-3 text-xs font-semibold tracking-wider text-muted uppercase;
   }
+  .overlay {
+    @apply fixed max-w-none overflow-auto border border-edge bg-panel p-5 text-content shadow-2xl;
+  }
+  .overlay::backdrop { background: #08080da6; }
+  .import-dialog {
+    @apply inset-0 m-auto h-fit rounded-xl;
+    width: min(30rem, 100% - 2rem);
+    max-height: calc(100dvh - 2rem);
+  }
+  .source-drawer {
+    @apply inset-y-0 right-0 left-auto m-0 h-dvh max-h-none overflow-hidden border-y-0 border-r-0 sm:p-6;
+    width: min(44rem, 100%);
+  }
+  .source-drawer[open] { animation: drawer-in .18s ease-out; }
+  .import-ring {
+    stroke-dasharray: 100;
+    stroke-dashoffset: 100;
+    animation: import-trace linear forwards;
+  }
+  .explore-enter { animation: explore-in .28s ease-out both; }
+}
+
+@keyframes drawer-in {
+  from { transform: translateX(100%); }
+}
+
+@keyframes import-trace {
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes explore-in {
+  from { opacity: 0; transform: translateY(.4rem); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .source-drawer[open], .import-ring, .explore-enter { animation: none; }
+  .import-ring { stroke-dashoffset: 0; }
 }

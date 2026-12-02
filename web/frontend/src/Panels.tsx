@@ -9,6 +9,39 @@ export function Status({ notice }: { notice?: Notice }) {
   );
 }
 
+export function PipelineActivity({ steps, completed, active, notice }: {
+  steps: string[];
+  completed: number;
+  active?: number;
+  notice?: Notice;
+}) {
+  return (
+    <section aria-label="Pipeline activity" className="my-3 rounded-lg border border-edge bg-panel px-4 py-3">
+      <ol className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        {steps.map((label, index) => {
+          const running = active === index;
+          const done = index < completed;
+          const failed = notice?.error && index === completed;
+          const tone = running ? "text-accent" : failed ? "text-error" : "text-muted";
+          return (
+            <li key={label} aria-current={running ? "step" : undefined}
+              className={`flex items-center gap-2 text-xs ${tone}`}>
+              {index > 0 && <span aria-hidden="true" className="mr-1 opacity-60">→</span>}
+              <span aria-hidden="true"
+                className={`grid size-4 place-items-center rounded-full border border-current ${running ? "animate-pulse motion-reduce:animate-none" : ""}`}>
+                {done ? "✓" : failed ? "!" : running ? "•" : ""}
+              </span>
+              {label}
+              {(done || failed) && <span className="sr-only">{done ? " complete" : " failed"}</span>}
+            </li>
+          );
+        })}
+      </ol>
+      {notice && <div className="mt-2"><Status notice={notice} /></div>}
+    </section>
+  );
+}
+
 export function ResultButton({ source, title, detail, onOpen }: {
   source: Source;
   title?: string;
@@ -24,15 +57,13 @@ export function ResultButton({ source, title, detail, onOpen }: {
   );
 }
 
-export function AnswerPanel({ answer, loading, sources, onOpen }: {
-  answer?: Answer;
-  loading?: string;
+export function AnswerPanel({ answer, sources, onOpen }: {
+  answer: Answer;
   sources: Source[];
   onOpen: (source: Source) => void;
 }) {
-  if (!answer && !loading) return null;
   const evidence = new Map(sources.map((source) => [source.id, source]));
-  const context = Object.entries(answer?.evidence ?? {}).flatMap(([number, id]) => {
+  const context = Object.entries(answer.evidence).flatMap(([number, id]) => {
     const source = evidence.get(id);
     return source ? [{ number, source }] : [];
   });
@@ -40,31 +71,22 @@ export function AnswerPanel({ answer, loading, sources, onOpen }: {
   return (
     <section aria-labelledby="answer-heading" className="my-4 rounded-lg border border-edge bg-panel p-4">
       <h2 id="answer-heading" className="section-title text-accent">Answer</h2>
-      {loading && (
-        <div role="status" className="flex items-center gap-3 text-sm text-muted">
-          <span aria-hidden="true" className="flex gap-1">
-            <i className="size-1.5 animate-bounce rounded-full bg-accent motion-reduce:animate-none" />
-            <i className="size-1.5 animate-bounce rounded-full bg-accent [animation-delay:120ms] motion-reduce:animate-none" />
-            <i className="size-1.5 animate-bounce rounded-full bg-accent [animation-delay:240ms] motion-reduce:animate-none" />
-          </span>
-          {loading}
-        </div>
-      )}
-      {answer && (
-        <div className="text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap">
-          {answer.text.split(/(\[\d+\])/g).map((part, position) => {
-            const number = /^\[(\d+)\]$/.exec(part)?.[1];
-            const source = number ? evidence.get(answer.evidence[number]) : undefined;
-            return source
-              ? <button key={position} type="button" onClick={() => onOpen(source)}
-                  className={citationStyle} title={fileLabel(source)}>{part}</button>
-              : part;
-          })}
-        </div>
-      )}
+      <div className="text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap">
+        {answer.text.split(/(\[\d+\])/g).map((part, position) => {
+          const number = /^\[(\d+)\]$/.exec(part)?.[1];
+          const source = number ? evidence.get(answer.evidence[number]) : undefined;
+          return source
+            ? <button key={position} type="button" onClick={() => onOpen(source)}
+                className={citationStyle} title={fileLabel(source)}>{part}</button>
+            : part;
+        })}
+      </div>
       {context.length > 0 && (
         <div className="mt-3">
-          <p className="mb-2 text-xs text-muted">Context sent to the model</p>
+          <p className="mb-2 text-xs text-muted">
+            Context sent to the model · {context.length} {context.length === 1 ? "excerpt" : "excerpts"}
+            {" · "}{answer.prompt_tokens.toLocaleString()} prompt tokens
+          </p>
           <div className="flex flex-wrap gap-1.5">
             {context.map(({ number, source }) => (
               <button key={number} type="button" className={`${citationStyle} wrap-anywhere text-left`}
@@ -79,7 +101,7 @@ export function AnswerPanel({ answer, loading, sources, onOpen }: {
 
 export type OpenFile = { source: Source; text: string };
 
-export function SourcePanel({ file, notice }: { file?: OpenFile; notice?: Notice }) {
+export function SourcePanel({ file, notice, onClose }: { file?: OpenFile; notice?: Notice; onClose: () => void }) {
   const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const box = scroll.current;
@@ -93,12 +115,15 @@ export function SourcePanel({ file, notice }: { file?: OpenFile; notice?: Notice
   const start = file ? Math.max(0, file.source.start_line - 13) : 0;
   const end = file ? file.source.end_line + 12 : 0;
   return (
-    <section aria-labelledby="source-heading">
-      <h2 id="source-heading" className="section-title">Source</h2>
+    <section aria-labelledby="source-heading" className="flex h-full min-h-0 flex-col">
+      <div className="mb-3 flex shrink-0 items-center justify-between gap-3">
+        <h2 id="source-heading" className="text-xs font-semibold tracking-wider text-muted uppercase">Source</h2>
+        <button type="button" aria-label="Close source" className="button size-9 px-0" onClick={onClose}>×</button>
+      </div>
       <Status notice={notice ?? (!file ? { text: "Select a result to open its file." } : undefined)} />
       {file && (
         <>
-          <div className="mb-2 flex items-baseline justify-between gap-3 text-xs">
+          <div className="mb-2 flex shrink-0 items-baseline justify-between gap-3 text-xs">
             <span className="min-w-0 font-mono wrap-anywhere">{fileLabel(file.source)}</span>
             {file.source.url && (
               <a className="shrink-0 text-accent underline" href={file.source.url}
@@ -106,7 +131,7 @@ export function SourcePanel({ file, notice }: { file?: OpenFile; notice?: Notice
             )}
           </div>
           <div ref={scroll} tabIndex={0} aria-label="Source code"
-            className="max-h-[65vh] overflow-auto rounded-md border border-edge bg-canvas font-mono text-xs leading-5">
+            className="min-h-0 flex-1 overflow-auto rounded-md border border-edge bg-canvas font-mono text-xs leading-5">
             <div className="min-w-full w-max">
               {lines.slice(start, end).map((line, index) => {
                 const number = start + index + 1;

@@ -24,6 +24,7 @@ class GeneratedAnswer:
 
     text: str
     evidence: list[int]
+    prompt_tokens: int = 0
 
 
 def _excerpt(source: MinimalSource, corpus: Path) -> str:
@@ -132,7 +133,7 @@ class Generator:
             question, excerpts, cite=True,
         )
         text = self._generate([tokens])[0] if tokens else NO_EVIDENCE
-        return GeneratedAnswer(text, evidence)
+        return GeneratedAnswer(text, evidence, len(tokens))
 
     def _legacy_excerpts(self, sources: list[MinimalSource]) -> list[str]:
         """Read the original corpus paths used by the standalone CLI."""

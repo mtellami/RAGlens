@@ -29,12 +29,16 @@ make web
 
 To use a different port, run `make web ARGS='--port 8080'`.
 
-Paste a public GitHub repository URL, optionally enter a branch or tag, and
-select **Import repository**. Select the snapshot, then ask a question or
-choose **Search only**. Click a result or citation to see the relevant lines.
-GitHub snapshots link to the file at the exact imported commit. Use the
-**Symbols** panel to look up definitions and find candidate references by name
-in Python, JavaScript, JSX, TypeScript, and TSX.
+Choose **Add repository**, paste a public GitHub URL, and select
+**Import and index**. You can choose a branch or tag before importing. Select
+a snapshot, enter a question, and choose **Explore**. Turn on **Skip generation**
+to search without asking the model to write an answer. A result or citation
+opens the source drawer at the relevant lines. GitHub snapshots link to the
+exact imported commit. Use **Find a symbol** to look up
+definitions and candidate references in Python, JavaScript, JSX, TypeScript,
+and TSX.
+
+The trash icon in the top bar removes the selected local snapshot and its index.
 
 Add a local folder through the CLI, then use **Refresh snapshots** in the
 browser. Local imports capture current edits and non-ignored new files.

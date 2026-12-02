@@ -39,6 +39,7 @@ class RepositoryAnswer(BaseModel):
 
     text: str
     evidence: dict[int, str]
+    prompt_tokens: int = 0
 
 
 class AnswerResults(SearchResults):
@@ -161,6 +162,7 @@ class Explorer:
                 index + 1: results.sources[index].id
                 for index in reply.evidence
             },
+            prompt_tokens=reply.prompt_tokens,
         )
 
     def symbols(

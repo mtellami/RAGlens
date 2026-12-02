@@ -6,6 +6,8 @@ export type Snapshot = {
   chunks: number;
 };
 
+export type AppSettings = { model: string; sqlite_version: string };
+
 export type Source = {
   id: string;
   file_id: string;
@@ -17,7 +19,7 @@ export type Source = {
 };
 
 export type SymbolMatch = Source & { name: string; kind: string };
-export type Answer = { text: string; evidence: Record<string, string> };
+export type Answer = { text: string; evidence: Record<string, string>; prompt_tokens: number };
 export type QuestionResult = {
   sources: Source[];
   job_id: string | null;
@@ -39,12 +41,12 @@ export function errorNotice(error: unknown): Notice {
 
 export async function request<T>(
   path: string,
-  { body, signal }: { body?: object; signal?: AbortSignal } = {},
+  { body, signal, method = body ? "POST" : "GET" }:
+    { body?: object; signal?: AbortSignal; method?: "GET" | "POST" | "DELETE" } = {},
 ): Promise<T> {
   const response = await fetch(path, {
-    signal,
+    signal, method,
     ...(body && {
-      method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),

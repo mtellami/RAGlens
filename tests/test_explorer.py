@@ -222,3 +222,19 @@ def test_web_import_and_answer(
         failed = _job(client, result["job_id"])
         assert failed["state"] == "failed"
         assert failed["message"] == "Model unavailable"
+
+        response = client.delete(
+            location, headers={"Origin": "https://other.example"},
+        )
+        assert response.status_code == 403
+        assert client.delete("/api/snapshots/unknown").status_code == 404
+        response = client.delete(location)
+        assert response.status_code == 200
+        assert response.json() == {"id": snapshot["id"]}
+        assert client.get("/api/snapshots").json() == [current]
+        stored = tmp_path / "workspace" / "snapshots" / snapshot["id"]
+        assert not stored.exists()
+        assert (upstream / "story.ts").is_file()
+        response = client.get(f"{location}/files/{hit['file_id']}")
+        assert response.status_code == 404
+        assert client.delete(location).status_code == 404

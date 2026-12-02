@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import logo from "./logo.png";
 import { errorNotice, request, waitForJob, type Notice, type Snapshot } from "./api";
 import { Explorer } from "./Explorer";
+import { animateImportSteps, ImportProgress } from "./ImportProgress";
 import { Status } from "./Panels";
 
 export function App() {
@@ -9,14 +10,20 @@ export function App() {
   const [snapshotId, setSnapshotId] = useState("");
   const [snapshotNotice, setSnapshotNotice] = useState<Notice>();
   const [refreshing, setRefreshing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [importNotice, setImportNotice] = useState<Notice>();
-  const [importing, setImporting] = useState(false);
+  const [importStep, setImportStep] = useState<number>();
+  const [importRevision, setImportRevision] = useState(0);
   const [question, setQuestion] = useState("");
   const [symbol, setSymbol] = useState("");
+  const importDialog = useRef<HTMLDialogElement>(null);
+  const repositoryUrl = useRef<HTMLInputElement>(null);
+  const importRequest = useRef<AbortController>(null);
   const refreshRequest = useRef<AbortController>(null);
   const snapshot = snapshots.find((item) => item.id === snapshotId);
+  const importing = importStep !== undefined;
 
-  const loadSnapshots = useCallback(async (preferred?: string) => {
+  const loadSnapshots = useCallback(async () => {
     refreshRequest.current?.abort();
     const controller = new AbortController();
     refreshRequest.current = controller;
@@ -28,10 +35,7 @@ export function App() {
       const list = await request<Snapshot[]>("/api/snapshots", { signal });
       if (signal.aborted) return;
       setSnapshots(list);
-      setSnapshotId((current) => {
-        const selected = preferred ?? current;
-        return list.some((item) => item.id === selected) ? selected : list[0]?.id ?? "";
-      });
+      setSnapshotId((current) => list.some((item) => item.id === current) ? current : list[0]?.id ?? "");
     } catch (error) {
       if (!signal.aborted) setSnapshotNotice(errorNotice(error));
     } finally {
@@ -41,31 +45,71 @@ export function App() {
 
   useEffect(() => {
     void loadSnapshots();
-    return () => refreshRequest.current?.abort();
+    return () => {
+      refreshRequest.current?.abort();
+      importRequest.current?.abort();
+    };
   }, [loadSnapshots]);
+
+  async function deleteSnapshot() {
+    if (!snapshot || deleting) return;
+    setDeleting(true);
+    setSnapshotNotice(undefined);
+    try {
+      await request<{ id: string }>(`/api/snapshots/${snapshot.id}`, { method: "DELETE" });
+      const remaining = snapshots.filter((item) => item.id !== snapshot.id);
+      setSnapshots(remaining);
+      setSnapshotId(remaining[0]?.id ?? "");
+    } catch (error) {
+      setSnapshotNotice(errorNotice(error));
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   async function importRepository(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (importRequest.current) return;
     const form = new FormData(event.currentTarget);
     const url = String(form.get("url") ?? "");
     const ref = String(form.get("ref") ?? "").trim() || null;
+    const controller = new AbortController();
+    importRequest.current = controller;
+    const { signal } = controller;
 
-    setImporting(true);
+    setImportStep(0);
     setImportNotice({ text: "Starting import…" });
+    importDialog.current?.close();
     try {
-      const { job_id } = await request<{ job_id: string }>("/api/imports", {
-        body: { url, ref },
+      const job = request<{ job_id: string }>("/api/imports", {
+        body: { url, ref }, signal,
+      }).then(({ job_id }) => waitForJob<Snapshot>(
+        job_id, (_state, text) => setImportNotice({ text }), signal,
+      )).then((imported) => {
+        if (!signal.aborted) setImportNotice({ text: "Repository ready." });
+        return imported;
       });
-      const imported = await waitForJob<Snapshot>(
-        job_id,
-        (_state, text) => setImportNotice({ text }),
-      );
-      await loadSnapshots(imported.id);
-      setImportNotice({ text: `Imported ${imported.name}` });
+      const [imported] = await Promise.all([job, animateImportSteps(setImportStep, signal)]);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (signal.aborted) return;
+
+      refreshRequest.current?.abort();
+      setRefreshing(false);
+      setSnapshotNotice(undefined);
+      setSnapshots((items) => [imported, ...items.filter((item) => item.id !== imported.id)]);
+      setSnapshotId(imported.id);
+      setImportRevision((revision) => revision + 1);
+      setImportNotice(undefined);
+      importDialog.current?.close();
     } catch (error) {
-      setImportNotice(errorNotice(error));
+      if (!signal.aborted) {
+        setImportNotice(undefined);
+        setSnapshotNotice(errorNotice(error));
+      }
     } finally {
-      setImporting(false);
+      if (!signal.aborted) setImportStep(undefined);
+      controller.abort();
+      importRequest.current = null;
     }
   }
 
@@ -78,7 +122,8 @@ export function App() {
         </div>
         <div className="flex min-w-0 flex-[1_1_10rem] gap-2 sm:max-w-88">
           <label className="sr-only" htmlFor="snapshots">Snapshot</label>
-          <select id="snapshots" value={snapshotId} onChange={(event) => setSnapshotId(event.target.value)}
+          <select id="snapshots" value={snapshotId} disabled={deleting}
+            onChange={(event) => setSnapshotId(event.target.value)}
             className="field h-9 truncate bg-card py-0 font-mono">
             <option value="">Choose a snapshot</option>
             {snapshots.map((item) => (
@@ -87,9 +132,18 @@ export function App() {
               </option>
             ))}
           </select>
-          <button className="button size-9 px-0 text-lg" type="button" disabled={refreshing}
+          <button className="button size-9 px-0 text-lg" type="button" disabled={refreshing || deleting}
             aria-label="Refresh snapshots" title="Refresh snapshots" onClick={() => void loadSnapshots()}>
             <span aria-hidden="true">↻</span>
+          </button>
+          <button className="button size-9 px-0 hover:border-error hover:text-error" type="button"
+            disabled={!snapshot || refreshing || deleting || importing}
+            aria-label="Delete snapshot" title="Delete snapshot from RAGlens"
+            onClick={() => void deleteSnapshot()}>
+            <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
+              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 7h16M10 7V4h4v3m4 0-1 13H7L6 7m4 4v5m4-5v5" />
+            </svg>
           </button>
         </div>
         {snapshot && (
@@ -97,27 +151,51 @@ export function App() {
             {snapshot.files.toLocaleString()} files · {snapshot.chunks.toLocaleString()} excerpts
           </p>
         )}
+        <button type="button" className={`button primary ${snapshot ? "" : "sm:ml-auto"}`}
+          disabled={deleting || importing}
+          onClick={() => {
+            importDialog.current?.showModal();
+            if (!importing) repositoryUrl.current?.focus();
+          }}>
+          {importing ? "Importing…" : "+ Add repository"}
+        </button>
         <Status notice={snapshotNotice} />
       </header>
-      <div className="grid sm:min-h-[calc(100dvh-3.625rem)] sm:grid-cols-[14rem_minmax(0,1fr)]">
-        <aside aria-labelledby="import-heading" className="border-b border-edge bg-panel p-4 sm:border-r sm:border-b-0">
-          <h2 id="import-heading" className="section-title">Import a repository</h2>
-          <form onSubmit={importRepository} className="grid gap-2.5">
-            <label htmlFor="repo-url" className="text-sm">Public GitHub URL</label>
-            <input id="repo-url" name="url" type="url" className="field"
-              placeholder="https://github.com/owner/repo" required />
-            <label htmlFor="repo-ref" className="text-sm">Branch or tag <span className="text-muted">(optional)</span></label>
-            <input id="repo-ref" name="ref" className="field" placeholder="Default branch" maxLength={250} />
-            <button type="submit" className="button primary" disabled={importing}>Import repository</button>
-            <Status notice={importNotice} />
-          </form>
-          <p className="mt-3 text-xs wrap-anywhere text-muted">
-            For a local folder, run <code>uv run python -m src import_repo &lt;folder&gt;</code>.
-          </p>
-        </aside>
-        <Explorer key={snapshotId} snapshotId={snapshotId}
-          question={question} setQuestion={setQuestion} symbol={symbol} setSymbol={setSymbol} />
-      </div>
+      <dialog ref={importDialog} aria-labelledby="import-heading" className="overlay import-dialog">
+        <div className="mb-5 flex items-center justify-between gap-4">
+          <h2 id="import-heading" className="text-xl font-semibold tracking-tight">Add repository</h2>
+          <button type="button" aria-label="Close import" className="button size-9 px-0"
+            onClick={() => importDialog.current?.close()}>×</button>
+        </div>
+        <form onSubmit={importRepository} className="grid gap-3">
+          <label htmlFor="repo-url" className="text-sm">Public GitHub URL</label>
+          <input ref={repositoryUrl} id="repo-url" name="url" type="url" className="field"
+            placeholder="https://github.com/owner/repo" required />
+          <details className="text-sm text-muted">
+            <summary className="cursor-pointer">Choose a branch or tag</summary>
+            <label htmlFor="repo-ref" className="sr-only">Branch or tag</label>
+            <input id="repo-ref" name="ref" className="field mt-2" placeholder="Default branch"
+              maxLength={250} />
+          </details>
+          <button type="submit" className="button primary mt-2">Import and index</button>
+        </form>
+      </dialog>
+      <main className="min-h-[calc(100dvh-4rem)]">
+        {importing ? (
+          <div className="explore-enter grid min-h-[calc(100dvh-4rem)] place-items-center p-6">
+            <section className="w-full max-w-xl rounded-xl border border-edge bg-panel p-6 sm:p-8">
+              <h1 className="text-center text-lg font-semibold tracking-tight">Importing repository</h1>
+              <p className="mt-2 text-center text-sm text-muted">Preparing your codebase to explore</p>
+              <div className="mt-6">
+                <ImportProgress step={importStep} notice={importNotice} />
+              </div>
+            </section>
+          </div>
+        ) : (
+          <Explorer key={`${snapshotId}:${importRevision}`} snapshotId={snapshotId}
+            question={question} setQuestion={setQuestion} symbol={symbol} setSymbol={setSymbol} />
+        )}
+      </main>
     </>
   );
 }

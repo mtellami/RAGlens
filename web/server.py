@@ -1,6 +1,7 @@
 """Local HTTP interface for repository snapshots and source exploration."""
 
 import logging
+import sqlite3
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -114,6 +115,7 @@ def create_app(
     explorer = Explorer(store)
     engine = generator if generator is not None else Generator(model)
     imports, answers = Jobs(), Jobs()
+    snapshot_access = Lock()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -148,6 +150,23 @@ def create_app(
     def snapshots() -> list[Snapshot]:
         return store.list()
 
+    @app.get("/api/settings")
+    def settings() -> dict[str, str]:
+        return {"model": model, "sqlite_version": sqlite3.sqlite_version}
+
+    @app.delete("/api/snapshots/{snapshot_id}")
+    def delete_snapshot(snapshot_id: str, request: Request) -> dict[str, str]:
+        check_origin(request)
+        try:
+            with snapshot_access:
+                store.delete(snapshot_id)
+        except KeyError as error:
+            raise HTTPException(404, "Snapshot not found") from error
+        except OSError as error:
+            _LOG.exception("Snapshot deletion failed")
+            raise HTTPException(500, "Could not delete snapshot") from error
+        return {"id": snapshot_id}
+
     @app.post("/api/imports", status_code=202)
     def import_repo(body: ImportRequest, request: Request) -> dict[str, str]:
         check_origin(request)
@@ -176,7 +195,8 @@ def create_app(
         if not body.question.strip():
             raise HTTPException(422, "Enter a question or search query")
         try:
-            results = explorer.query(snapshot_id, body.question, body.k)
+            with snapshot_access:
+                results = explorer.query(snapshot_id, body.question, body.k)
         except KeyError as error:
             raise HTTPException(404, "Snapshot not found") from error
         job_id = None
@@ -198,7 +218,8 @@ def create_app(
     @app.get("/api/snapshots/{snapshot_id}/files/{file_id}")
     def source(snapshot_id: str, file_id: str) -> SourceFile:
         try:
-            return explorer.file(snapshot_id, file_id)
+            with snapshot_access:
+                return explorer.file(snapshot_id, file_id)
         except KeyError as error:
             raise HTTPException(404, "Source file not found") from error
 
@@ -207,7 +228,8 @@ def create_app(
         snapshot_id: str, name: str, references: bool = False,
     ) -> list[SymbolLocation]:
         try:
-            return explorer.symbols(snapshot_id, name, references)
+            with snapshot_access:
+                return explorer.symbols(snapshot_id, name, references)
         except KeyError as error:
             raise HTTPException(404, "Snapshot not found") from error
 

@@ -325,16 +325,36 @@ class RepositoryStore:
     def get(self, snapshot_id: str) -> Snapshot:
         """Load a published snapshot's metadata."""
         path = self.directory(snapshot_id) / "metadata.json"
-        return Snapshot.model_validate_json(path.read_bytes())
+        try:
+            return Snapshot.model_validate_json(path.read_bytes())
+        except FileNotFoundError as error:
+            raise KeyError("Snapshot not found") from error
 
     def list(self) -> list[Snapshot]:
         """List published snapshots newest first."""
         if not self.snapshots.is_dir():
             return []
-        paths = sorted(self.snapshots.iterdir(),
-                       key=lambda path: path.stat().st_mtime_ns, reverse=True)
-        return [self.get(path.name) for path in paths
-                if _IDENTIFIER.fullmatch(path.name)]
+        snapshots = []
+        for path in self.snapshots.iterdir():
+            if _IDENTIFIER.fullmatch(path.name):
+                with suppress(FileNotFoundError, KeyError):
+                    snapshots.append((path.stat().st_mtime_ns,
+                                      self.get(path.name)))
+        snapshots.sort(key=lambda entry: entry[0], reverse=True)
+        return [snapshot for _, snapshot in snapshots]
+
+    def delete(self, snapshot_id: str) -> None:
+        """Unpublish a snapshot before removing its managed files."""
+        path = self.directory(snapshot_id)
+        if path.is_symlink() or self.snapshots.is_symlink():
+            raise KeyError("Snapshot not found")
+        with tempfile.TemporaryDirectory(
+            dir=self.root, prefix=".deleted-",
+        ) as temporary:
+            try:
+                path.rename(Path(temporary) / "snapshot")
+            except FileNotFoundError as error:
+                raise KeyError("Snapshot not found") from error
 
     def import_source(
         self, source: str, ref: str | None = None,
