@@ -181,7 +181,7 @@ export function App() {
         {importing ? (
           <ImportProgress step={importStep} />
         ) : (
-          <Explorer key={`${snapshotId}:${importRevision}`} snapshotId={snapshotId}
+          <Explorer key={`${snapshotId}:${importRevision}`} snapshotId={snapshotId} snapshotChunks={snapshot?.chunks}
             question={question} setQuestion={setQuestion} algorithm={algorithm} setAlgorithm={setAlgorithm}
             answerModel={answerModel} setAnswerModel={setAnswerModel} topK={topK} setTopK={setTopK}
             symbol={symbol} setSymbol={setSymbol} />

@@ -40,6 +40,7 @@ class RankedQuestion(BaseModel):
     sources: list[SourceLocation]
     job_id: str | None = None
     generation_error: str | None = None
+    answer_model: str | None = None
 
 
 class ModelAnswer(RepositoryAnswer):
@@ -269,6 +270,7 @@ def create_app(
         return RankedQuestion(
             sources=results.sources, job_id=job_id,
             generation_error=generation_error,
+            answer_model=selected_model if job_id else None,
         )
 
     @app.post("/api/snapshots/{snapshot_id}/questions")

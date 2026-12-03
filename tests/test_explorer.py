@@ -257,6 +257,7 @@ def test_web_import_and_answer(
         query = {"question": "daylight", "generate": False}
         search = client.post(f"{location}/questions", json=query).json()
         assert search["job_id"] is None
+        assert search["answer_model"] is None
         hit = search["sources"][0]
         assert f"/blob/{snapshot['commit']}/story.ts#L1" in hit["url"]
         file = client.get(f"{location}/files/{hit['file_id']}").json()
@@ -312,7 +313,9 @@ def test_web_import_and_answer(
         assert answer["result"]["model"] == custom_model
         for model in (selected, selected, DEFAULT_MODEL, selected):
             switched = client.post(endpoint, json={**query, "model": model})
-            job = _job(client, switched.json()["job_id"])
+            payload = switched.json()
+            assert payload["answer_model"] == model
+            job = _job(client, payload["job_id"])
             assert job["state"] == "ready"
             assert job["result"]["model"] == model
             assert job["result"]["evidence"] == {"1": hit["id"]}

@@ -5,27 +5,35 @@ import {
   type RetrievalAlgorithm, type Source, type SymbolMatch,
 } from "./api";
 import {
-  AnswerPanels, PipelineActivity, ResultButton, SearchResultsPanel, SourcePanel, Status, type OpenFile,
+  AnswerPanels, ResultButton, SearchResultsPanel, SourcePanel, Status, type OpenFile,
 } from "./Panels";
+import { PipelineActivity, type PipelinePhase } from "./PipelineActivity";
 
 type QueryView = {
   sources: Source[];
   answer?: Answer;
   generate?: boolean;
-  ranked?: boolean;
   algorithm?: RetrievalAlgorithm;
-  phase?: "ranking" | "queued" | "generating";
+  phase?: PipelinePhase;
+  k?: number;
+  model?: string;
   notice?: Notice;
   indexProgress?: IndexProgress | null;
 };
 
 type RequestKind = "query" | "file" | "symbol";
 
+function waitForPipelineMotion(milliseconds: number) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return Promise.resolve();
+  return new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
 export function Explorer({
-  snapshotId, question, setQuestion, algorithm, setAlgorithm, answerModel, setAnswerModel,
+  snapshotId, snapshotChunks, question, setQuestion, algorithm, setAlgorithm, answerModel, setAnswerModel,
   topK, setTopK, symbol, setSymbol,
 }: {
   snapshotId: string;
+  snapshotChunks?: number;
   question: string;
   setQuestion: (value: string) => void;
   algorithm: RetrievalAlgorithm;
@@ -69,9 +77,10 @@ export function Explorer({
     if (!snapshotId) return;
     const generate = !skipGeneration;
     const signal = begin("query");
-    let view: QueryView = { sources: [], generate, algorithm };
+    let view: QueryView = { sources: [], generate, algorithm, k: topK };
     const ranking = `Ranking excerpts with ${algorithmNames[algorithm]}…`;
     setQuery({ ...view, phase: "ranking", notice: { text: ranking } });
+    const scan = waitForPipelineMotion(900);
 
     try {
       const response = await request<QuestionResult>(`${endpoint}/questions`, {
@@ -87,23 +96,29 @@ export function Explorer({
           }
         }, signal)
         : response;
+      await scan;
       if (signal.aborted) return;
-      view = { ...view, sources: result.sources, ranked: true };
+      view = { ...view, sources: result.sources, model: result.answer_model ?? undefined };
 
       if (result.job_id) {
         setQuery({ ...view, phase: "queued" });
+        const transfer = waitForPipelineMotion(950);
+        let generation: Promise<void> | undefined;
         const answer = await waitForJob<Answer>(
           result.job_id,
           (job) => {
-            if (signal.aborted || job.state === "ready") return;
-            setQuery({
-              ...view, phase: job.state === "queued" ? "queued" : "generating", notice: {
-                text: job.message === "Running" ? "Generating an answer from the selected excerpts…" : job.message,
-              },
+            if (signal.aborted || job.state === "queued" || job.state === "failed") return;
+            generation ??= transfer.then(async () => {
+              if (signal.aborted) return;
+              const text = job.state === "running" && job.message !== "Running"
+                ? job.message : "Generating an answer from the selected excerpts…";
+              setQuery({ ...view, phase: "generating", notice: { text } });
+              await waitForPipelineMotion(500);
             });
           },
           signal,
         );
+        await generation;
         if (!signal.aborted) setQuery({ ...view, answer });
       } else {
         let notice: Notice | undefined;
@@ -112,8 +127,16 @@ export function Explorer({
         setQuery({ ...view, notice });
       }
     } catch (error) {
-      if (!signal.aborted) setQuery({ ...view, notice: errorNotice(error) });
+      if (!signal.aborted) {
+        pending.current.query?.abort();
+        setQuery({ ...view, notice: errorNotice(error) });
+      }
     }
+  }
+
+  function stopWaiting() {
+    pending.current.query?.abort();
+    setQuery({ sources: [], notice: { text: "Stopped waiting for results." } });
   }
 
   async function openSettings() {
@@ -160,10 +183,7 @@ export function Explorer({
     }
   }
 
-  const steps = query.generate ? ["Rank excerpts", "Generate with code context"] : ["Rank excerpts"];
-  const activeStep = query.phase === "ranking" ? 0 : query.phase ? 1 : undefined;
-  const completedSteps = query.answer ? steps.length : query.ranked ? 1 : 0;
-  const queryNotice = query.phase === "queued" ? { text: "Answer queued…" } : query.notice;
+  const queryNotice = query.phase === "queued" ? { text: "Sending selected excerpts to the model…" } : query.notice;
   const showResults = query.sources.length > 0 && (!query.generate || Boolean(query.answer));
 
   return (
@@ -201,11 +221,24 @@ export function Explorer({
                 <circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" />
               </svg>
             </button>
-            <button type="submit" className="button primary min-h-10 px-4" disabled={!snapshotId}>Explore</button>
+            {query.phase ? (
+              <button type="button" className="button min-h-10 gap-2 px-4"
+                onClick={(event) => {
+                  event.preventDefault();
+                  stopWaiting();
+                }}
+                aria-label="Stop waiting for results" title="Stop waiting for results">
+                <span aria-hidden="true" className="size-3 rounded-full border-2 border-edge border-t-accent motion-safe:animate-spin" />
+                Stop waiting
+              </button>
+            ) : (
+              <button type="submit" className="button primary min-h-10 px-4" disabled={!snapshotId}>Explore</button>
+            )}
           </div>
         </form>
-        {query.phase ? (
-          <PipelineActivity steps={steps} completed={completedSteps} active={activeStep}
+        {query.phase && query.algorithm && query.k !== undefined ? (
+          <PipelineActivity phase={query.phase} algorithm={query.algorithm} k={query.k} snapshotChunks={snapshotChunks}
+            selectedCount={query.sources.length} generate={Boolean(query.generate)} model={query.model}
             notice={queryNotice} indexProgress={query.indexProgress} />
         ) : <Status notice={queryNotice} />}
         {query.answer && <AnswerPanels answer={query.answer} sources={query.sources} onOpen={openSource} />}

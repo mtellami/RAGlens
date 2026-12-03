@@ -29,6 +29,7 @@ export type RankedQuestion = {
   sources: Source[];
   job_id: string | null;
   generation_error: string | null;
+  answer_model: string | null;
 };
 export type QuestionResult = RankedQuestion | { retrieval_job_id: string };
 export type IndexProgress = { completed: number; total: number };

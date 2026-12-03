@@ -64,6 +64,27 @@
   }
   .import-callout { animation: import-callout-in .26s ease-out both; }
   .import-caret { animation: import-caret-blink .8s steps(1, end) infinite; }
+  .pipeline-beam { animation: pipeline-beam .9s linear infinite; }
+  .pipeline-scan-dot { animation: pipeline-scan .9s linear infinite; }
+  .pipeline-context-pulse { animation: pipeline-context-pulse .7s ease-out both; }
+  .pipeline-transfer {
+    background: repeating-linear-gradient(90deg, var(--color-accent) 0 4px, transparent 4px 9px);
+    background-size: 9px 100%;
+    animation: pipeline-transfer .55s linear infinite;
+  }
+  .pipeline-chip {
+    --destination-x: 50%;
+    --destination-y: 76%;
+    animation: pipeline-chip .72s ease-in-out both;
+  }
+  .pipeline-model-edges { animation: pipeline-connection 1.1s linear infinite; }
+  .pipeline-model-glow { animation: pipeline-glow 1.5s ease-in-out infinite; }
+  .pipeline-model-signal { animation: pipeline-model-signal .8s ease-in-out infinite; }
+  .pipeline-model-node {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pipeline-model-node 1.6s ease-in-out infinite;
+  }
   .explore-enter { animation: explore-in .28s ease-out both; }
 }
 
@@ -83,11 +104,68 @@
   50% { opacity: 0; }
 }
 
+@keyframes pipeline-scan {
+  0%, 46%, 100% { opacity: .2; }
+  7% { opacity: 1; }
+  20% { opacity: .55; }
+}
+
+@keyframes pipeline-beam {
+  from { left: -2.5rem; opacity: 1; }
+  90% { opacity: 1; }
+  to { left: 100%; opacity: 0; }
+}
+
+@keyframes pipeline-context-pulse {
+  from { opacity: .7; transform: scale(.45); }
+  to { opacity: 0; transform: scale(1.5); }
+}
+
+@keyframes pipeline-transfer {
+  to { background-position-x: 18px; }
+}
+
+@keyframes pipeline-chip {
+  0% { left: var(--origin-x); top: var(--origin-y); opacity: 0; transform: translate(-50%, -50%) scale(.6); }
+  20% { left: var(--origin-x); top: var(--origin-y); opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  85% { opacity: 1; }
+  100% { left: var(--destination-x); top: var(--destination-y); opacity: 0; transform: translate(-50%, -50%) scale(.45); }
+}
+
+@keyframes pipeline-connection {
+  to { stroke-dashoffset: -9; }
+}
+
+@keyframes pipeline-glow {
+  0%, 100% { opacity: .06; }
+  50% { opacity: .17; }
+}
+
+@keyframes pipeline-model-signal {
+  0%, 100% { opacity: .5; transform: translateY(0); }
+  50% { opacity: 1; transform: translateY(-5px); }
+}
+
+@keyframes pipeline-model-node {
+  0%, 100% { opacity: .45; transform: scale(.8); }
+  50% { opacity: 1; transform: scale(1.25); }
+}
+
+@media (min-width: 40rem) {
+  .pipeline-chip {
+    --destination-x: 77%;
+    --destination-y: 49%;
+  }
+}
+
 @keyframes explore-in {
   from { opacity: 0; transform: translateY(.4rem); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .source-drawer[open], .import-ring, .import-callout, .import-caret, .explore-enter { animation: none; }
+  .pipeline-scan-dot, .pipeline-transfer, .pipeline-model-node,
+  .pipeline-model-edges, .pipeline-model-glow, .pipeline-model-signal { animation: none; }
+  .pipeline-beam, .pipeline-context-pulse, .pipeline-chip { display: none; }
   .import-ring { stroke-dashoffset: 0; }
 }

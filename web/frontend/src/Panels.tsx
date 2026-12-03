@@ -1,6 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  algorithmNames, fileLabel, type Answer, type IndexProgress, type Notice, type RetrievalAlgorithm, type Source,
+  algorithmNames, fileLabel, type Answer, type Notice, type RetrievalAlgorithm, type Source,
 } from "./api";
 
 export function Status({ notice }: { notice?: Notice }) {
@@ -8,52 +8,6 @@ export function Status({ notice }: { notice?: Notice }) {
     <p role="status" className={notice ? `text-sm wrap-anywhere ${notice.error ? "text-error" : "text-muted"}` : "sr-only"}>
       {notice?.text}
     </p>
-  );
-}
-
-export function PipelineActivity({ steps, completed, active, notice, indexProgress }: {
-  steps: string[];
-  completed: number;
-  active?: number;
-  notice?: Notice;
-  indexProgress?: IndexProgress | null;
-}) {
-  return (
-    <section aria-label="Pipeline activity" className="my-3 rounded-lg border border-edge bg-panel px-4 py-3">
-      <ol className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        {steps.map((label, index) => {
-          const running = active === index;
-          const done = index < completed;
-          const failed = notice?.error && index === completed;
-          const tone = running ? "text-accent" : failed ? "text-error" : "text-muted";
-          return (
-            <li key={label} aria-current={running ? "step" : undefined}
-              className={`flex items-center gap-2 text-xs ${tone}`}>
-              {index > 0 && <span aria-hidden="true" className="mr-1 opacity-60">→</span>}
-              <span aria-hidden="true"
-                className={`grid size-4 place-items-center rounded-full border border-current ${running ? "animate-pulse motion-reduce:animate-none" : ""}`}>
-                {done ? "✓" : failed ? "!" : running ? "•" : ""}
-              </span>
-              {label}
-              {(done || failed) && <span className="sr-only">{done ? " complete" : " failed"}</span>}
-            </li>
-          );
-        })}
-      </ol>
-      {indexProgress && (
-        <div className="mt-2 flex items-center gap-3">
-          <progress aria-label="SPLADE indexing progress"
-            aria-valuetext={`${indexProgress.completed} of ${indexProgress.total} excerpts indexed`}
-            className="block h-2 min-w-0 flex-1 accent-accent" value={indexProgress.completed} max={indexProgress.total} />
-          <span aria-hidden="true" className="min-w-12 text-right text-xs text-muted tabular-nums">
-            {(indexProgress.completed / indexProgress.total).toLocaleString(undefined, {
-              style: "percent", maximumFractionDigits: 1,
-            })}
-          </span>
-        </div>
-      )}
-      {notice && <div className="mt-2"><Status notice={notice} /></div>}
-    </section>
   );
 }
 
@@ -141,6 +95,23 @@ export function AnswerPanels({ answer, sources, onOpen }: {
   sources: Source[];
   onOpen: (source: Source) => void;
 }) {
+  const [visibleLength, setVisibleLength] = useState(() => (
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches ? answer.text.length : 0
+  ));
+  useEffect(() => {
+    if (!answer.text.length || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const started = performance.now();
+    const duration = Math.min(1600, answer.text.length * 18);
+    let frame: number;
+    function reveal(now: number) {
+      const fraction = Math.min(1, (now - started) / duration);
+      setVisibleLength(Math.floor(fraction * answer.text.length));
+      if (fraction < 1) frame = requestAnimationFrame(reveal);
+    }
+    frame = requestAnimationFrame(reveal);
+    return () => cancelAnimationFrame(frame);
+  }, [answer.text]);
+  const typing = visibleLength < answer.text.length;
   const evidence = new Map(sources.map((source) => [source.id, source]));
   const context = Object.entries(answer.evidence).flatMap(([number, id]) => {
     const source = evidence.get(id);
@@ -163,8 +134,11 @@ export function AnswerPanels({ answer, sources, onOpen }: {
             {answer.model}
           </p>
         </div>
-        <div className="text-base leading-relaxed wrap-anywhere whitespace-pre-wrap">
-          {answer.text.split(/(\[\d+\])/g).map((part, position) => {
+        {typing && <p className="sr-only">{answer.text}</p>}
+        <div aria-hidden={typing || undefined} className="text-base leading-relaxed wrap-anywhere whitespace-pre-wrap">
+          {typing ? (
+            <>{answer.text.slice(0, visibleLength)}<span className="import-caret text-accent">▏</span></>
+          ) : answer.text.split(/(\[\d+\])/g).map((part, position) => {
             const number = /^\[(\d+)\]$/.exec(part)?.[1];
             const source = number ? evidence.get(answer.evidence[number]) : undefined;
             return source
