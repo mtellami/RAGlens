@@ -60,8 +60,10 @@
   .import-ring {
     stroke-dasharray: 100;
     stroke-dashoffset: 100;
-    animation: import-trace linear forwards;
+    animation: import-fill linear forwards;
   }
+  .import-callout { animation: import-callout-in .26s ease-out both; }
+  .import-caret { animation: import-caret-blink .8s steps(1, end) infinite; }
   .explore-enter { animation: explore-in .28s ease-out both; }
 }
 
@@ -69,8 +71,16 @@
   from { transform: translateX(100%); }
 }
 
-@keyframes import-trace {
+@keyframes import-fill {
   to { stroke-dashoffset: 0; }
+}
+
+@keyframes import-callout-in {
+  from { opacity: 0; transform: translateY(.35rem) scale(.98); }
+}
+
+@keyframes import-caret-blink {
+  50% { opacity: 0; }
 }
 
 @keyframes explore-in {
@@ -78,6 +88,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .source-drawer[open], .import-ring, .explore-enter { animation: none; }
+  .source-drawer[open], .import-ring, .import-callout, .import-caret, .explore-enter { animation: none; }
   .import-ring { stroke-dashoffset: 0; }
 }

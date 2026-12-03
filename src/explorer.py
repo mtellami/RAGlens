@@ -10,8 +10,8 @@ from urllib.parse import quote
 from pydantic import BaseModel
 
 from .generation import Generator
-from .index import open_index, read_source, search, source_file_id
-from .models import MinimalSource
+from .index import open_index, open_retriever, read_source, source_file_id
+from .models import MinimalSource, ProgressReporter, RetrievalAlgorithm
 from .repositories import RepositoryStore, Snapshot
 
 
@@ -125,14 +125,22 @@ class Explorer:
             last_character_index=end,
         )
 
-    def query(self, snapshot_id: str, question: str, k: int) -> SearchResults:
-        """Rank excerpts using the selected snapshot's BM25 index."""
+    def query(
+        self, snapshot_id: str, question: str, k: int,
+        algorithm: RetrievalAlgorithm = RetrievalAlgorithm.BM25,
+        progress: ProgressReporter | None = None,
+    ) -> SearchResults:
+        """Rank the selected snapshot's excerpts with the chosen algorithm."""
         snapshot = self.store.get(snapshot_id)
         directory = self.store.directory(snapshot_id)
         sources: list[SourceLocation] = []
         texts: dict[str, SourceText] = {}
-        with open_index(directory) as conn:
-            for hit in search(conn, question, k):
+        with open_retriever(
+            directory, algorithm,
+            source=lambda path: self._read(directory, path),
+            progress=progress,
+        ) as retrieve:
+            for hit in retrieve(question, k):
                 path = hit.file_path
                 file_id = source_file_id(path)
                 if path not in texts:

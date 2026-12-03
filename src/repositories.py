@@ -18,7 +18,7 @@ from pathspec import GitIgnoreSpec
 from pydantic import BaseModel
 
 from .index import build_index
-from .models import MAX_CHUNK_SIZE
+from .models import MAX_CHUNK_SIZE, ImportStage
 from .symbols import CODE_SUFFIXES
 
 DEFAULT_WORKSPACE = "data/workspace"
@@ -338,8 +338,8 @@ class RepositoryStore:
         for path in self.snapshots.iterdir():
             if _IDENTIFIER.fullmatch(path.name):
                 with suppress(FileNotFoundError, KeyError):
-                    snapshots.append((path.stat().st_mtime_ns,
-                                      self.get(path.name)))
+                    timestamp = (path / "metadata.json").stat().st_mtime_ns
+                    snapshots.append((timestamp, self.get(path.name)))
         snapshots.sort(key=lambda entry: entry[0], reverse=True)
         return [snapshot for _, snapshot in snapshots]
 
@@ -368,7 +368,7 @@ class RepositoryStore:
             publish = temporary / "snapshot"
             corpus = publish / "source"
             corpus.mkdir(parents=True)
-            progress("Reading source files")
+            progress(ImportStage.READING)
             with _input_files(source, ref, temporary) as entry:
                 name, origin, commit, files = entry
                 digest = hashlib.sha256()
@@ -401,8 +401,9 @@ class RepositoryStore:
                 return self.get(snapshot_id)
             except KeyError:
                 pass
-            progress("Building search and symbol indexes")
+            progress(ImportStage.INDEXING)
             chunks = build_index(corpus, publish, MAX_CHUNK_SIZE, managed=True)
+            progress(ImportStage.SAVING)
             snapshot = Snapshot(
                 id=snapshot_id, name=name, source=origin, commit=commit,
                 files=count, chunks=chunks, skipped=skipped,

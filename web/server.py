@@ -17,13 +17,46 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from src.explorer import Explorer, RepositoryAnswer, SourceFile, SymbolLocation
-from src.generation import DEFAULT_MODEL, Generator
+from src.explorer import (
+    Explorer,
+    RepositoryAnswer,
+    SourceFile,
+    SourceLocation,
+    SymbolLocation,
+)
+from src.generation import ANSWER_MODELS, DEFAULT_MODEL, Generator
+from src.models import ImportStage, ProgressReporter, ProgressUpdate
+from src.models import RetrievalAlgorithm
+from src.models import SpladeIndexProgress
 from src.repositories import RepositoryStore, Snapshot, github_url
 
 _DIST = Path(__file__).parent / "frontend" / "dist"
 _LOG = logging.getLogger(__name__)
-JobResult = Snapshot | RepositoryAnswer
+
+
+class RankedQuestion(BaseModel):
+    """Evidence and an optional answer job from a completed search."""
+
+    sources: list[SourceLocation]
+    job_id: str | None = None
+    generation_error: str | None = None
+
+
+class ModelAnswer(RepositoryAnswer):
+    """An answer attributed to the model used in the background job."""
+
+    model: str
+
+
+class AppSettings(BaseModel):
+    """The configured default and available local answer models."""
+
+    model: str
+    models: list[str]
+    sqlite_version: str
+
+
+JobResult = Snapshot | ModelAnswer | RankedQuestion
 
 
 class Job(BaseModel):
@@ -32,6 +65,8 @@ class Job(BaseModel):
     id: str
     state: Literal["queued", "running", "ready", "failed"] = "queued"
     message: str = "Queued"
+    progress: SpladeIndexProgress | None = None
+    import_stage: ImportStage | None = None
     result: JobResult | None = None
 
 
@@ -50,23 +85,32 @@ class Jobs:
             self.items[job_id] = self.items[job_id].model_copy(update=values)
 
     def _run(
-        self, job_id: str, work: Callable[[Callable[[str], None]], JobResult],
+        self, job_id: str, work: Callable[[ProgressReporter], JobResult],
     ) -> None:
         """Run a queued operation and keep a useful failure message."""
-        def progress(message: str) -> None:
-            self._update(job_id, message=message)
+        def progress(update: ProgressUpdate) -> None:
+            counts = (
+                update if isinstance(update, SpladeIndexProgress) else None
+            )
+            stage = update if isinstance(update, ImportStage) else None
+            self._update(
+                job_id, message=str(update), progress=counts,
+                import_stage=stage,
+            )
 
         self._update(job_id, state="running", message="Running")
         try:
             result = work(progress)
         except Exception as error:
             _LOG.exception("RAGlens job failed")
-            self._update(job_id, state="failed", message=str(error)[:4000])
+            self._update(job_id, state="failed", message=str(error)[:4000],
+                         progress=None)
         else:
-            self._update(job_id, state="ready", message="Ready", result=result)
+            self._update(job_id, state="ready", message="Ready", result=result,
+                         progress=None)
 
     def start(
-        self, work: Callable[[Callable[[str], None]], JobResult],
+        self, work: Callable[[ProgressReporter], JobResult],
     ) -> str:
         """Submit a job without blocking the HTTP request."""
         with self.lock:
@@ -99,11 +143,13 @@ class ImportRequest(BaseModel):
 
 
 class QuestionRequest(BaseModel):
-    """A query and whether to run Qwen after retrieval."""
+    """A query and its optional answer model."""
 
     question: str = Field(min_length=1, max_length=4000)
     generate: bool = True
-    k: int = Field(default=5, ge=1, le=20)
+    k: int = Field(default=5, ge=5, le=30)
+    algorithm: RetrievalAlgorithm = RetrievalAlgorithm.BM25
+    model: str | None = None
 
 
 def create_app(
@@ -113,8 +159,10 @@ def create_app(
     """Construct the local app using the CLI's managed workspace."""
     store = RepositoryStore(workspace)
     explorer = Explorer(store)
+    models = list(dict.fromkeys((model, *ANSWER_MODELS)))
+    engine_model = model
     engine = generator if generator is not None else Generator(model)
-    imports, answers = Jobs(), Jobs()
+    imports, retrievals, answers = Jobs(), Jobs(), Jobs()
     snapshot_access = Lock()
 
     @asynccontextmanager
@@ -123,6 +171,7 @@ def create_app(
             yield
         finally:
             imports.pool.shutdown(cancel_futures=True)
+            retrievals.pool.shutdown(cancel_futures=True)
             answers.pool.shutdown(cancel_futures=True)
 
     app = FastAPI(title="RAGlens", lifespan=lifespan)
@@ -151,8 +200,10 @@ def create_app(
         return store.list()
 
     @app.get("/api/settings")
-    def settings() -> dict[str, str]:
-        return {"model": model, "sqlite_version": sqlite3.sqlite_version}
+    def settings() -> AppSettings:
+        return AppSettings(
+            model=model, models=models, sqlite_version=sqlite3.sqlite_version,
+        )
 
     @app.delete("/api/snapshots/{snapshot_id}")
     def delete_snapshot(snapshot_id: str, request: Request) -> dict[str, str]:
@@ -182,38 +233,69 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}")
     def job(job_id: str) -> Job:
-        result = imports.get(job_id) or answers.get(job_id)
+        result = imports.get(job_id) or retrievals.get(job_id)
+        result = result or answers.get(job_id)
         if result is None:
             raise HTTPException(404, "Job not found")
         return result
 
-    @app.post("/api/snapshots/{snapshot_id}/questions")
-    def question(
-        snapshot_id: str, body: QuestionRequest, request: Request,
-    ) -> dict[str, object]:
-        check_origin(request)
-        if not body.question.strip():
-            raise HTTPException(422, "Enter a question or search query")
-        try:
-            with snapshot_access:
-                results = explorer.query(snapshot_id, body.question, body.k)
-        except KeyError as error:
-            raise HTTPException(404, "Snapshot not found") from error
+    def rank_question(
+        snapshot_id: str, body: QuestionRequest, selected_model: str,
+        progress: ProgressReporter | None = None,
+    ) -> RankedQuestion:
+        results = explorer.query(
+            snapshot_id, body.question, body.k, body.algorithm, progress,
+        )
         job_id = None
         generation_error = None
         if body.generate and results.sources:
-            def generate(step: Callable[[str], None]) -> RepositoryAnswer:
-                step("Generating answer with Qwen")
-                return explorer.answer(results, engine)
+            def generate(step: ProgressReporter) -> ModelAnswer:
+                nonlocal engine, engine_model
+                step(f"Generating answer with {selected_model}…")
+                if engine_model != selected_model:
+                    engine = Generator(selected_model)
+                    engine_model = selected_model
+                answer = explorer.answer(results, engine)
+                return ModelAnswer(
+                    model=selected_model, text=answer.text,
+                    evidence=answer.evidence,
+                    prompt_tokens=answer.prompt_tokens,
+                )
 
             try:
                 job_id = answers.start(generate)
             except HTTPException as error:
                 generation_error = error.detail
-        return {
-            "sources": results.sources, "job_id": job_id,
-            "generation_error": generation_error,
-        }
+        return RankedQuestion(
+            sources=results.sources, job_id=job_id,
+            generation_error=generation_error,
+        )
+
+    @app.post("/api/snapshots/{snapshot_id}/questions")
+    def question(
+        snapshot_id: str, body: QuestionRequest, request: Request,
+    ) -> RankedQuestion | dict[str, str]:
+        check_origin(request)
+        if not body.question.strip():
+            raise HTTPException(422, "Enter a question or search query")
+        selected_model = model if body.model is None else body.model
+        if selected_model not in models:
+            raise HTTPException(422, "Select an available answer model")
+        try:
+            if body.algorithm == RetrievalAlgorithm.SPLADE:
+                store.get(snapshot_id)
+                return {"retrieval_job_id": retrievals.start(
+                    lambda step: rank_question(
+                        snapshot_id, body, selected_model, step,
+                    )
+                )}
+            with snapshot_access:
+                return rank_question(snapshot_id, body, selected_model)
+        except KeyError as error:
+            raise HTTPException(404, "Snapshot not found") from error
+        except (OSError, ValueError, sqlite3.Error) as error:
+            _LOG.exception("Retrieval failed")
+            raise HTTPException(503, str(error)) from error
 
     @app.get("/api/snapshots/{snapshot_id}/files/{file_id}")
     def source(snapshot_id: str, file_id: str) -> SourceFile:

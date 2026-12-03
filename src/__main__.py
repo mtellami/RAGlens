@@ -2,6 +2,7 @@
 
 import sqlite3
 import sys
+from collections.abc import Callable
 from itertools import batched
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -14,12 +15,15 @@ from tqdm import tqdm
 from .evaluation import ReferenceDataset, recall
 from .explorer import AnswerResults, Explorer
 from .generation import DEFAULT_MODEL, Generator
-from .index import build_index, open_index, search
+from .index import build_index, open_retriever
 from .models import (
     MAX_CHUNK_SIZE,
     MinimalAnswer,
     MinimalSearchResults,
+    MinimalSource,
+    ProgressUpdate,
     RagDataset,
+    RetrievalAlgorithm,
     StudentSearchResults,
     StudentSearchResultsAndAnswer,
     UnansweredQuestion,
@@ -75,14 +79,20 @@ def _validate_k(k: int) -> None:
 
 
 def _lookup(
-    conn: sqlite3.Connection, question: UnansweredQuestion, k: int
+    retrieve: Callable[[str, int], list[MinimalSource]],
+    question: UnansweredQuestion, k: int,
 ) -> MinimalSearchResults:
     """Convert an indexed lookup into the public result model."""
     return MinimalSearchResults(
         question_id=question.question_id,
         question=question.question,
-        retrieved_sources=search(conn, question.question, k),
+        retrieved_sources=retrieve(question.question, k),
     )
+
+
+def _progress(message: ProgressUpdate) -> None:
+    """Show model preparation progress without changing the saved output."""
+    tqdm.write(str(message), file=sys.stderr)
 
 
 def index(
@@ -110,6 +120,7 @@ def search_one(
     query: str, k: int = 5, index_directory: str = _PROCESSED,
     output_path: str = f"{_OUTPUT}/search_results/single.json",
     snapshot_id: str | None = None, workspace: str = DEFAULT_WORKSPACE,
+    algorithm: str = RetrievalAlgorithm.BM25,
 ) -> None:
     """Write ranked source spans for one question.
 
@@ -120,17 +131,21 @@ def search_one(
         output_path: Destination JSON file.
         snapshot_id: ID returned by import_repo.
         workspace: Directory containing managed snapshots.
+        algorithm: Retrieval algorithm (tfidf, bm25, splade).
     """
     _validate_k(k)
+    ranker = RetrievalAlgorithm(algorithm)
     if snapshot_id is not None:
         explorer = Explorer(RepositoryStore(Path(workspace)))
         _write_json(Path(output_path), explorer.query(
-            snapshot_id, str(query), k,
+            snapshot_id, str(query), k, ranker, _progress,
         ))
         return
     question = UnansweredQuestion(question=str(query))
-    with open_index(Path(index_directory)) as conn:
-        row = _lookup(conn, question, k)
+    with open_retriever(
+        Path(index_directory), ranker, progress=_progress,
+    ) as retrieve:
+        row = _lookup(retrieve, question, k)
     _write_json(Path(output_path), StudentSearchResults(
         search_results=[row], k=k
     ))
@@ -139,6 +154,7 @@ def search_one(
 def search_dataset(
     dataset_path: str, save_directory: str, k: int = 5,
     index_directory: str = _PROCESSED,
+    algorithm: str = RetrievalAlgorithm.BM25,
 ) -> None:
     """Search an entire dataset and save results using its filename.
 
@@ -147,14 +163,18 @@ def search_dataset(
         save_directory: Separate directory for the generated JSON.
         k: Maximum number of ranked spans per question.
         index_directory: Directory containing the SQLite database.
+        algorithm: Retrieval algorithm (tfidf, bm25, splade).
     """
     _validate_k(k)
+    ranker = RetrievalAlgorithm(algorithm)
     path = Path(dataset_path)
     output = _batch_output(path, save_directory)
     dataset = _read_json(path, RagDataset)
-    with open_index(Path(index_directory)) as conn:
+    with open_retriever(
+        Path(index_directory), ranker, progress=_progress,
+    ) as retrieve:
         rows = [
-            _lookup(conn, question, k)
+            _lookup(retrieve, question, k)
             for question in tqdm(dataset.rag_questions, desc="Searching")
         ]
     _write_json(output, StudentSearchResults(
@@ -167,6 +187,7 @@ def answer(
     raw_directory: str = _RAW, model: str = DEFAULT_MODEL,
     output_path: str = f"{_OUTPUT}/search_results_and_answer/single.json",
     snapshot_id: str | None = None, workspace: str = DEFAULT_WORKSPACE,
+    algorithm: str = RetrievalAlgorithm.BM25,
 ) -> None:
     """Retrieve evidence and generate one answer locally.
 
@@ -179,11 +200,15 @@ def answer(
         output_path: Destination JSON file.
         snapshot_id: ID returned by import_repo.
         workspace: Directory containing managed snapshots.
+        algorithm: Retrieval algorithm (tfidf, bm25, splade).
     """
     _validate_k(k)
+    ranker = RetrievalAlgorithm(algorithm)
     if snapshot_id is not None:
         explorer = Explorer(RepositoryStore(Path(workspace)))
-        search_results = explorer.query(snapshot_id, str(query), k)
+        search_results = explorer.query(
+            snapshot_id, str(query), k, ranker, _progress,
+        )
         _write_json(Path(output_path), AnswerResults(
             snapshot_id=search_results.snapshot_id,
             question=search_results.question, sources=search_results.sources,
@@ -191,8 +216,10 @@ def answer(
         ))
         return
     question = UnansweredQuestion(question=str(query))
-    with open_index(Path(index_directory)) as conn:
-        row = _lookup(conn, question, k)
+    with open_retriever(
+        Path(index_directory), ranker, progress=_progress,
+    ) as retrieve:
+        row = _lookup(retrieve, question, k)
     generated = Generator(model, Path(raw_directory)).answer(row)
     _write_json(Path(output_path), StudentSearchResultsAndAnswer(
         search_results=[generated], k=k

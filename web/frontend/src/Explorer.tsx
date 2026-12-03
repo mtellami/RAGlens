@@ -1,31 +1,39 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  errorNotice, fileLabel, request, waitForJob,
-  type Answer, type AppSettings, type Notice, type QuestionResult, type Source, type SymbolMatch,
+  algorithmNames, DEFAULT_TOP_K, errorNotice, fileLabel, MAX_TOP_K, request, waitForJob,
+  type Answer, type AppSettings, type IndexProgress, type Notice, type QuestionResult, type RankedQuestion,
+  type RetrievalAlgorithm, type Source, type SymbolMatch,
 } from "./api";
-import { AnswerPanel, PipelineActivity, ResultButton, SourcePanel, Status, type OpenFile } from "./Panels";
+import {
+  AnswerPanels, PipelineActivity, ResultButton, SearchResultsPanel, SourcePanel, Status, type OpenFile,
+} from "./Panels";
 
 type QueryView = {
   sources: Source[];
   answer?: Answer;
   generate?: boolean;
   ranked?: boolean;
+  algorithm?: RetrievalAlgorithm;
   phase?: "ranking" | "queued" | "generating";
   notice?: Notice;
+  indexProgress?: IndexProgress | null;
 };
 
 type RequestKind = "query" | "file" | "symbol";
 
-const phaseLabel = {
-  ranking: "Ranking excerpts with BM25…",
-  queued: "Answer queued…",
-  generating: "Generating an answer from the selected excerpts…",
-};
-
-export function Explorer({ snapshotId, question, setQuestion, symbol, setSymbol }: {
+export function Explorer({
+  snapshotId, question, setQuestion, algorithm, setAlgorithm, answerModel, setAnswerModel,
+  topK, setTopK, symbol, setSymbol,
+}: {
   snapshotId: string;
   question: string;
   setQuestion: (value: string) => void;
+  algorithm: RetrievalAlgorithm;
+  setAlgorithm: (value: RetrievalAlgorithm) => void;
+  answerModel: string;
+  setAnswerModel: (value: string) => void;
+  topK: number;
+  setTopK: (value: number) => void;
   symbol: string;
   setSymbol: (value: string) => void;
 }) {
@@ -61,13 +69,24 @@ export function Explorer({ snapshotId, question, setQuestion, symbol, setSymbol 
     if (!snapshotId) return;
     const generate = !skipGeneration;
     const signal = begin("query");
-    let view: QueryView = { sources: [], generate };
-    setQuery({ ...view, phase: "ranking" });
+    let view: QueryView = { sources: [], generate, algorithm };
+    const ranking = `Ranking excerpts with ${algorithmNames[algorithm]}…`;
+    setQuery({ ...view, phase: "ranking", notice: { text: ranking } });
 
     try {
-      const result = await request<QuestionResult>(`${endpoint}/questions`, {
-        body: { question, generate }, signal,
+      const response = await request<QuestionResult>(`${endpoint}/questions`, {
+        body: { question, generate, algorithm, k: topK, model: generate && answerModel ? answerModel : undefined },
+        signal,
       });
+      const result = "retrieval_job_id" in response
+        ? await waitForJob<RankedQuestion>(response.retrieval_job_id, (job) => {
+          if (!signal.aborted && job.state !== "ready") {
+            const { state, message, progress: indexProgress } = job;
+            const text = state === "queued" ? "SPLADE retrieval queued…" : message === "Running" ? ranking : message;
+            setQuery({ ...view, phase: "ranking", notice: { text }, indexProgress });
+          }
+        }, signal)
+        : response;
       if (signal.aborted) return;
       view = { ...view, sources: result.sources, ranked: true };
 
@@ -75,9 +94,14 @@ export function Explorer({ snapshotId, question, setQuestion, symbol, setSymbol 
         setQuery({ ...view, phase: "queued" });
         const answer = await waitForJob<Answer>(
           result.job_id,
-          (state) => setQuery({
-            ...view, phase: state === "queued" ? "queued" : "generating",
-          }),
+          (job) => {
+            if (signal.aborted || job.state === "ready") return;
+            setQuery({
+              ...view, phase: job.state === "queued" ? "queued" : "generating", notice: {
+                text: job.message === "Running" ? "Generating an answer from the selected excerpts…" : job.message,
+              },
+            });
+          },
           signal,
         );
         if (!signal.aborted) setQuery({ ...view, answer });
@@ -139,58 +163,54 @@ export function Explorer({ snapshotId, question, setQuestion, symbol, setSymbol 
   const steps = query.generate ? ["Rank excerpts", "Generate with code context"] : ["Rank excerpts"];
   const activeStep = query.phase === "ranking" ? 0 : query.phase ? 1 : undefined;
   const completedSteps = query.answer ? steps.length : query.ranked ? 1 : 0;
-  const queryNotice = query.phase ? { text: phaseLabel[query.phase] } : query.notice;
+  const queryNotice = query.phase === "queued" ? { text: "Answer queued…" } : query.notice;
   const showResults = query.sources.length > 0 && (!query.generate || Boolean(query.answer));
 
   return (
-    <main className="explore-enter mx-auto w-full max-w-4xl px-4 pt-10 pb-12 sm:px-8 sm:pt-16">
+    <main className="explore-enter mx-auto w-full max-w-6xl px-4 pt-10 pb-12 sm:px-8 sm:pt-16 lg:px-10">
       <section aria-labelledby="question-heading" className="min-w-0">
         <h1 id="question-heading" className={`${snapshotId ? "mb-6" : "mb-2"} text-3xl font-semibold tracking-tight sm:text-4xl`}>
           Explore a codebase
         </h1>
         {!snapshotId && <p className="mb-6 text-sm text-muted">Add a repository to start asking questions.</p>}
-        <form onSubmit={submitQuestion} className="grid gap-2 rounded-xl border border-edge bg-panel p-4">
-          <label htmlFor="question" className="text-sm font-medium">Question or search query</label>
-          <div className="field py-2.5 focus-within:border-accent">
+        <form onSubmit={submitQuestion}
+          className="flex flex-col gap-2 rounded-xl border border-edge bg-panel p-2 focus-within:border-accent sm:flex-row sm:items-center">
+          <label htmlFor="question" className="sr-only">Question or search query</label>
+          <div className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-3 focus-within:bg-card">
+            <svg viewBox="0 0 24 24" className="size-[18px] shrink-0 text-muted" fill="none" stroke="currentColor"
+              strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="5.5" /><path d="m15 15 4 4" />
+            </svg>
             <textarea id="question" value={question} onChange={(event) => setQuestion(event.target.value)}
-              className="block h-5 w-full resize-none overflow-x-hidden overflow-y-auto leading-5 wrap-anywhere outline-none placeholder:text-muted/80"
+              className="block min-h-10 w-full min-w-0 resize-none overflow-x-hidden overflow-y-auto py-2.5 text-base leading-5 wrap-anywhere placeholder:text-muted/80 focus-visible:outline-none"
               rows={1} maxLength={4000} placeholder="Where is configuration loaded?" required />
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="submit" className="button primary" disabled={!snapshotId}>Explore</button>
-              <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm">
-                <input type="checkbox" checked={skipGeneration}
-                  onChange={(event) => setSkipGeneration(event.target.checked)}
-                  className="toggle-input peer sr-only" />
-                <span aria-hidden="true" className="toggle-track" />
-                Skip generation
-              </label>
-            </div>
+          <div className="flex flex-wrap items-center gap-2 px-1 pb-1 sm:shrink-0 sm:px-0 sm:pb-0">
+            <label className="mr-auto flex min-h-9 cursor-pointer items-center gap-2 text-sm sm:mr-2">
+              <input type="checkbox" checked={skipGeneration}
+                onChange={(event) => setSkipGeneration(event.target.checked)}
+                className="toggle-input peer sr-only" />
+              <span aria-hidden="true" className="toggle-track" />
+              Skip generation
+            </label>
             <button type="button" aria-label="Explore parameters"
-              title="Explore parameters" onClick={() => void openSettings()} className="button ml-auto size-9 px-0">
+              title="Explore parameters" onClick={() => void openSettings()} className="button size-10 px-0">
               <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.75"
                 strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M4 7h9m4 0h3M4 17h3m4 0h9" />
                 <circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" />
               </svg>
             </button>
+            <button type="submit" className="button primary min-h-10 px-4" disabled={!snapshotId}>Explore</button>
           </div>
         </form>
         {query.phase ? (
-          <PipelineActivity steps={steps} completed={completedSteps} active={activeStep} notice={queryNotice} />
+          <PipelineActivity steps={steps} completed={completedSteps} active={activeStep}
+            notice={queryNotice} indexProgress={query.indexProgress} />
         ) : <Status notice={queryNotice} />}
-        {query.answer && <AnswerPanel answer={query.answer} sources={query.sources} onOpen={openSource} />}
-        {showResults && (
-          <details className="mt-5 rounded-xl border border-edge bg-panel p-4">
-            <summary id="result-heading" className="cursor-pointer text-sm font-semibold">
-              Search results <span className="ml-2 text-xs font-normal text-muted">{query.sources.length} excerpts</span>
-            </summary>
-            <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
-              {query.sources.map((source) => <ResultButton key={source.id} source={source} onOpen={openSource} />)}
-            </div>
-          </details>
-        )}
+        {query.answer && <AnswerPanels answer={query.answer} sources={query.sources} onOpen={openSource} />}
+        {showResults && <SearchResultsPanel sources={query.sources} algorithm={query.algorithm}
+          answer={query.answer} onOpen={openSource} />}
       </section>
       <dialog ref={settingsDialog} aria-labelledby="settings-heading" className="overlay import-dialog"
         onClick={(event) => {
@@ -205,15 +225,38 @@ export function Explorer({ snapshotId, question, setQuestion, symbol, setSymbol 
           <section className="grid gap-3 rounded-lg border border-edge bg-card p-4">
             <h3 className="text-sm font-semibold">Algorithm</h3>
             <label className="grid gap-1.5 text-xs text-muted">Ranking algorithm
-              <select className="field" value="BM25" disabled><option>BM25</option></select>
+              <select className="field" value={algorithm}
+                onChange={(event) => setAlgorithm(event.target.value as RetrievalAlgorithm)}>
+                {Object.entries(algorithmNames).map(([value, name]) => (
+                  <option key={value} value={value}>{name}</option>
+                ))}
+              </select>
             </label>
-            <p className="text-xs text-muted">Top K ranked excerpts: <span className="font-medium text-content">5</span></p>
+            {algorithm === "splade" && (
+              <p className="text-xs text-muted">SPLADE indexes each snapshot on first use and downloads the model as needed.</p>
+            )}
+            <label className="grid gap-1.5 text-xs text-muted">Top K ranked excerpts
+              <input type="number" className="field" defaultValue={topK} min={DEFAULT_TOP_K} max={MAX_TOP_K}
+                step={1} required aria-describedby="top-k-range"
+                onBlur={(event) => {
+                  const input = event.currentTarget;
+                  if (input.validity.valid) setTopK(input.valueAsNumber);
+                  else input.value = String(topK);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }} />
+            </label>
+            <p id="top-k-range" className="text-xs text-muted">Enter a whole number from {DEFAULT_TOP_K} to {MAX_TOP_K}.</p>
           </section>
           <section className="grid gap-3 rounded-lg border border-edge bg-card p-4">
             <h3 className="text-sm font-semibold">Model</h3>
             <label className="grid gap-1.5 text-xs text-muted">Answer generation model
-              <select className="field" value={settings?.model ?? "Qwen/Qwen3-0.6B"} disabled>
-                <option>{settings?.model ?? "Qwen/Qwen3-0.6B"}</option>
+              <select className="field" value={answerModel || settings?.model || ""} disabled={!settings}
+                onChange={(event) => setAnswerModel(event.target.value)}>
+                {settings ? settings.models.map((model) => (
+                  <option key={model} value={model}>{model}</option>
+                )) : <option value="">{settingsNotice ? "Unavailable" : "Loading…"}</option>}
               </select>
             </label>
           </section>

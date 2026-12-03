@@ -1,4 +1,4 @@
-"""Generate evidence-grounded answers with a local Qwen model."""
+"""Generate evidence-grounded answers with local chat models."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,6 +8,12 @@ from .index import read_source
 from .models import MinimalAnswer, MinimalSearchResults, MinimalSource
 
 DEFAULT_MODEL = "Qwen/Qwen3-0.6B"
+ANSWER_MODELS = (
+    DEFAULT_MODEL,
+    "HuggingFaceTB/SmolLM2-360M-Instruct",
+    "ibm-granite/granite-4.0-1b",
+    "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+)
 NO_EVIDENCE = "The retrieved sources do not contain enough information."
 _SYSTEM_PROMPT = (
     "Answer the question about this codebase using only the source excerpts. "
@@ -69,7 +75,7 @@ class Generator:
     def _prompt(
         self, question: str, excerpts: list[str], cite: bool,
     ) -> list[int]:
-        """Render and tokenize the exact chat prompt passed to Qwen."""
+        """Render the exact prompt using the selected model's chat template."""
         evidence = "\n\n".join(excerpts)
         system = _SYSTEM_PROMPT
         if cite:
@@ -79,9 +85,13 @@ class Generator:
             {"role": "user",
              "content": f"Sources:\n{evidence}\n\nQuestion: {question}"},
         ]
+        options = (
+            {"enable_thinking": False}
+            if self.model.config.model_type.startswith("qwen3") else {}
+        )
         tokens: list[int] = self.tokenizer.apply_chat_template(
             messages, tokenize=True, add_generation_prompt=True,
-            enable_thinking=False,
+            **options,
         )
         return tokens
 

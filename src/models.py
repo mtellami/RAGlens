@@ -1,10 +1,53 @@
 """Validated data exchanged by the index, CLI and evaluator."""
 
+from collections.abc import Callable
+from enum import StrEnum
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_validator
 
 MAX_CHUNK_SIZE = 2000
+
+
+class RetrievalAlgorithm(StrEnum):
+    """Identifiers shared by the HTTP API, CLI and benchmark."""
+
+    TFIDF = "tfidf"
+    BM25 = "bm25"
+    SPLADE = "splade"
+
+
+class ImportStage(StrEnum):
+    """Repository import stages reported to the browser."""
+
+    READING = "reading"
+    INDEXING = "indexing"
+    SAVING = "saving"
+
+    def __str__(self) -> str:
+        """Keep import stage messages readable in the CLI and job status."""
+        return {
+            self.READING: "Reading source files",
+            self.INDEXING: "Building search and symbol indexes",
+            self.SAVING: "Saving the repository snapshot",
+        }[self]
+
+
+class SpladeIndexProgress(BaseModel):
+    """Completed and total excerpt counts for an active SPLADE index build."""
+
+    completed: int
+    total: int
+
+    def __str__(self) -> str:
+        return (
+            f"Indexing excerpts with SPLADE… "
+            f"{self.completed:,} / {self.total:,}"
+        )
+
+
+ProgressUpdate = str | SpladeIndexProgress
+ProgressReporter = Callable[[ProgressUpdate], None]
 
 
 class MinimalSource(BaseModel):

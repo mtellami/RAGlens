@@ -4,18 +4,18 @@
 
 RAGlens is a local tool for exploring codebases through search and
 questions. It indexes source files and documentation, ranks relevant
-excerpts with BM25, and uses Qwen3 to answer from those excerpts. Search
-and answer results include file paths and exact character spans so you
-can inspect the evidence.
+excerpts with BM25, TF-IDF, or SPLADE, and uses local models to answer from those
+excerpts. Search and answer results include file paths and exact character
+spans so you can inspect the evidence.
 
 ## Getting started
 
 Install Git and uv, then run `uv sync` from the repository root to install
 the locked dependencies with Python 3.12. The default inference stack uses CPU
 PyTorch on Linux. Allow several gigabytes for the environment and model cache.
-Qwen weights download on the first answer that has retrieved evidence. To use
-the model offline after that download, set `HF_HUB_OFFLINE=1`. The `--model`
-option also accepts a local Hugging Face model directory.
+Answer model weights download on the first answer that uses the model with
+retrieved evidence. To use a downloaded model offline, set `HF_HUB_OFFLINE=1`.
+The `--model` option also accepts a local Hugging Face model directory.
 
 ### Explore in the browser
 
@@ -32,9 +32,14 @@ To use a different port, run `make web ARGS='--port 8080'`.
 Choose **Add repository**, paste a public GitHub URL, and select
 **Import and index**. You can choose a branch or tag before importing. Select
 a snapshot, enter a question, and choose **Explore**. Turn on **Skip generation**
-to search without asking the model to write an answer. A result or citation
-opens the source drawer at the relevant lines. GitHub snapshots link to the
-exact imported commit. Use **Find a symbol** to look up
+to search without asking the model to write an answer. Under **Explore parameters**,
+choose **TF-IDF**, **BM25** (default), or **SPLADE** as the ranking algorithm.
+Set **Top K ranked excerpts** to a value from 5 to 30. The default is 5.
+Choose **Answer generation model** to use Qwen3 0.6B (the default),
+SmolLM2 360M Instruct, IBM Granite 4.0 1B, or SmolLM2 1.7B Instruct.
+Each answer displays the model that produced it.
+A result or citation opens the source drawer at the relevant lines.
+GitHub snapshots link to the exact imported commit. Use **Find a symbol** to look up
 definitions and candidate references in Python, JavaScript, JSX, TypeScript,
 and TSX.
 
@@ -96,6 +101,10 @@ or `data/output/search_results_and_answer/`. Override the file with
 results with reference source spans. Pass `-- --help` after a command to see
 its options.
 
+`search`, `search_dataset`, and `answer` accept `--algorithm tfidf`,
+`--algorithm bm25`, or `--algorithm splade`. Use separate output paths or
+directories to keep results from each run.
+
 `make lint` runs flake8 and mypy. To run or debug a CLI command through Make,
 use `make run ARGS='search LoRA --k 5'` or `make debug ARGS='search LoRA --k 5'`.
 `make clean` clears development caches. Run `uv run pytest` for the offline
@@ -112,7 +121,7 @@ The indexer stores source coordinates and searchable tokens in SQLite.
 Search joins ranked chunks to their original paths and spans. Pydantic
 validates the JSON exchanged by commands. The answer generator reads the
 original source spans, adds as many complete excerpts as fit in the prompt,
-and batches generation through Qwen. The same ranked results and question IDs
+and batches generation through the selected model. The ranked results and question IDs
 are preserved in the answer JSON. The local evaluator compares file paths
 and uses an interval intersection-over-union threshold of 0.05.
 
@@ -135,22 +144,47 @@ and path. Results with heavily overlapping spans in the same file are
 suppressed to make room for other evidence. Search opens the database
 read-only, and a successful rebuild replaces the previous database atomically.
 
-Qwen runs locally with thinking mode disabled. The chat prompt asks for brief
-answers grounded in numbered excerpts and for exact identifiers or values
-when requested. Empty retrieval returns an insufficient-evidence message
-without loading the model.
+TF-IDF uses cosine similarity over term counts with smoothed document
+frequencies. SPLADE encodes the question and original excerpts with NAVER's
+CoCondenser EnsembleDistil checkpoint and scores their learned sparse vectors
+with a dot product. Its first search downloads about 439 MB of model files
+and encodes all chunks in the selected snapshot on CPU. TF-IDF and SPLADE save
+their derived indexes for reuse with the same base index. Existing snapshots
+work with all three algorithms. Standalone SPLADE searches need the original
+source files at their indexed paths. Recall and latency depend on the corpus.
+
+Answer models run locally, with thinking mode disabled for Qwen3. The chat
+prompt asks for brief answers grounded in numbered excerpts and for exact
+identifiers or values when requested. Empty retrieval returns an
+insufficient-evidence message without loading the model.
 
 ## Performance analysis
-
-The explorer retrieved the expected span in its top five results for 15 of 20
-questions on Vite v6.0.0. Docs recall@5 was 70% and code recall@5 was 80%.
-Median retrieval latency was 8.1 ms, with a 10.6 ms p95 on the machine below.
-The benchmark covers retrieval, including source excerpts and line ranges.
 
 ```sh
 uv run python -m src import_repo https://github.com/vitejs/vite --ref v6.0.0
 uv run python -m benchmarks.vite
 ```
+
+The Vite benchmark runs all three retrievers on the same 20 questions and
+reports recall@5, first-query time, and warmed retrieval latency, including
+source excerpts and line ranges. It checks `data/workspace` and then
+`data/benchmarks/explorer` for the pinned snapshot. Pass `--workspace` to
+use a specific workspace. Use `--algorithm bm25` (or `tfidf` or
+`splade`) to run one retriever. First-query time includes any model loading
+and any derived index build required for that run.
+
+Use the same Vite snapshot to compare answer generation:
+
+```sh
+uv run python -m benchmarks.vite_generation
+```
+
+The command retrieves the same BM25 Top 5 once per question for all four
+models. It reports first-answer time and median and p95 warm answer times.
+The JSON report at `data/output/benchmarks/vite-generation.json` contains the
+generated text, ranked excerpts, excerpts included in each prompt, and
+labeled source lines for manual review. Use `--model` with a Hugging Face
+model ID to run one built-in model, or `--output` to choose the report path.
 
 Baseline results for vLLM v0.10.1 with 2,000-character chunks, measured on
 a Linux machine with an Intel Core i7-8665U.
@@ -174,12 +208,13 @@ The default keeps the wider excerpts and the higher docs recall@5.
 Parsing source structure while preserving exact offsets required keeping the
 original decoded text separate from search normalization. Small structural
 blocks can share the same identifiers, so overlapping results are filtered
-after ranking. Qwen can still misread an excerpt or make unsupported claims,
+after ranking. Answer models can misread an excerpt or make unsupported claims,
 so answer examples should be checked against the saved source spans.
 
 ## Resources
 
 - [SQLite FTS5 and BM25](https://www.sqlite.org/fts5.html)
+- [NAVER SPLADE checkpoint and license](https://huggingface.co/naver/splade-cocondenser-ensembledistil)
 - [Python AST](https://docs.python.org/3/library/ast.html)
 - [Qwen3-0.6B model card](https://huggingface.co/Qwen/Qwen3-0.6B)
 - [uv and PyTorch](https://docs.astral.sh/uv/guides/integration/pytorch/)

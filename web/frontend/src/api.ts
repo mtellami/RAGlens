@@ -6,7 +6,12 @@ export type Snapshot = {
   chunks: number;
 };
 
-export type AppSettings = { model: string; sqlite_version: string };
+export type AppSettings = { model: string; models: string[]; sqlite_version: string };
+
+export const algorithmNames = { tfidf: "TF-IDF", bm25: "BM25", splade: "SPLADE" };
+export type RetrievalAlgorithm = keyof typeof algorithmNames;
+export const DEFAULT_TOP_K = 5;
+export const MAX_TOP_K = 30;
 
 export type Source = {
   id: string;
@@ -19,16 +24,20 @@ export type Source = {
 };
 
 export type SymbolMatch = Source & { name: string; kind: string };
-export type Answer = { text: string; evidence: Record<string, string>; prompt_tokens: number };
-export type QuestionResult = {
+export type Answer = { model: string; text: string; evidence: Record<string, string>; prompt_tokens: number };
+export type RankedQuestion = {
   sources: Source[];
   job_id: string | null;
   generation_error: string | null;
 };
+export type QuestionResult = RankedQuestion | { retrieval_job_id: string };
+export type IndexProgress = { completed: number; total: number };
+export type ImportStage = "reading" | "indexing" | "saving";
 
-type Job<T> =
-  | { state: "queued" | "running" | "failed"; message: string }
-  | { state: "ready"; result: T };
+type Job<T> = { import_stage?: ImportStage | null } & (
+  | { state: "queued" | "running" | "failed"; message: string; progress?: IndexProgress | null }
+  | { state: "ready"; result: T }
+);
 
 export type Notice = { text: string; error?: boolean };
 
@@ -62,14 +71,14 @@ export async function request<T>(
 
 export async function waitForJob<T>(
   id: string,
-  onProgress: (state: "queued" | "running", message: string) => void,
+  onUpdate: (job: Job<T>) => void,
   signal?: AbortSignal,
 ): Promise<T> {
   while (true) {
     const job = await request<Job<T>>(`/api/jobs/${id}`, { signal });
-    if (job.state === "ready") return job.result;
     if (job.state === "failed") throw new Error(job.message);
-    onProgress(job.state, job.message);
+    onUpdate(job);
+    if (job.state === "ready") return job.result;
     await new Promise((resolve) => setTimeout(resolve, 500));
     signal?.throwIfAborted();
   }

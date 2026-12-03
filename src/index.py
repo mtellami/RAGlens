@@ -5,14 +5,15 @@ import os
 import re
 import sqlite3
 import tempfile
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from tqdm import tqdm
 
 from .chunks import split_chunks
-from .models import MinimalSource
+from . import sparse
+from .models import MinimalSource, ProgressReporter, RetrievalAlgorithm
 from .symbols import SCRIPT_SUFFIXES, SYMBOL_SCHEMA, source_symbols
 
 INDEX_NAME = "index.sqlite3"
@@ -166,25 +167,11 @@ def _redundant(hit: MinimalSource, kept: list[MinimalSource]) -> bool:
     )
 
 
-def search(
-    conn: sqlite3.Connection, question: str, k: int
+def _distinct(
+    rows: Iterable[tuple[str, int, int]], k: int,
 ) -> list[MinimalSource]:
-    """Return up to k distinct source spans in BM25 order."""
-    tokens = list(dict.fromkeys(
-        token for token in _tokens(question)
-        if len(token) > 1 and token not in _STOP_WORDS
-    ))[:48]
-    if k == 0 or not tokens:
-        return []
-    expression = " OR ".join(f'"{term}"' for term in tokens)
+    """Apply the same span deduplication to every algorithm's ranking."""
     kept: list[MinimalSource] = []
-    rows = conn.execute(
-        "SELECT file_path, start, end FROM terms "
-        "JOIN chunks ON terms.rowid = chunks.id "
-        "WHERE terms MATCH ? "
-        "ORDER BY bm25(terms, 1.0, 2.5, 1.4), file_path, start, end",
-        (expression,),
-    )
     for path, start, end in rows:
         hit = MinimalSource(
             file_path=path,
@@ -196,3 +183,78 @@ def search(
             if len(kept) == k:
                 break
     return kept
+
+
+def _query_tokens(question: str) -> Iterator[str]:
+    """Use the same compound splitting and stop words for lexical queries."""
+    return (
+        token for token in _tokens(question)
+        if len(token) > 1 and token not in _STOP_WORDS
+    )
+
+
+def search(
+    conn: sqlite3.Connection, question: str, k: int,
+) -> list[MinimalSource]:
+    """Return up to k distinct source spans in BM25 order."""
+    tokens = list(dict.fromkeys(_query_tokens(question)))[:48]
+    if k == 0 or not tokens:
+        return []
+    expression = " OR ".join(f'"{term}"' for term in tokens)
+    rows = conn.execute(
+        "SELECT file_path, start, end FROM terms "
+        "JOIN chunks ON terms.rowid = chunks.id "
+        "WHERE terms MATCH ? "
+        "ORDER BY bm25(terms, 1.0, 2.5, 1.4), file_path, start, end",
+        (expression,),
+    )
+    return _distinct(rows, k)
+
+
+@contextmanager
+def open_retriever(
+    processed: Path, algorithm: RetrievalAlgorithm = RetrievalAlgorithm.BM25,
+    *, source: Callable[[str], str] | None = None,
+    progress: ProgressReporter | None = None,
+) -> Iterator[Callable[[str, int], list[MinimalSource]]]:
+    """Select a ranker, lazily opening its index for the first real query."""
+    if algorithm == RetrievalAlgorithm.BM25:
+        with open_index(processed) as conn:
+            yield lambda question, k: search(conn, question, k)
+        return
+
+    base = processed / INDEX_NAME
+    with ExitStack() as stack:
+        signature = sparse.index_signature(base) if base.is_file() else ""
+        conn = stack.enter_context(open_index(processed))
+        if sparse.index_signature(base) != signature:
+            raise ValueError("Index changed while opening it. Try again.")
+        postings: sqlite3.Connection | None = None
+        report = progress or (lambda _: None)
+
+        def retrieve(question: str, k: int) -> list[MinimalSource]:
+            nonlocal postings
+            if k == 0 or not question.strip():
+                return []
+            vector: Iterable[tuple[str, float]]
+            if algorithm == RetrievalAlgorithm.TFIDF:
+                if postings is None:
+                    derived = sparse.open_postings(
+                        base, conn, signature, "tfidf", "1",
+                        lambda db: sparse.build_tfidf(conn, db, _STOP_WORDS),
+                    )
+                    postings = stack.enter_context(closing(derived))
+                vector = sparse.tfidf_query(postings, _query_tokens(question))
+            else:
+                if postings is None:
+                    read = source or (lambda path: read_source(Path(path)))
+                    derived = sparse.open_postings(
+                        base, conn, signature, "splade", sparse.SPLADE_VERSION,
+                        lambda db: sparse.build_splade(conn, db, read, report),
+                    )
+                    postings = stack.enter_context(closing(derived))
+                report("Ranking excerpts with SPLADE…")
+                vector = sparse.splade_encode([question])[0]
+            return _distinct(sparse.rank(postings, vector), k)
+
+        yield retrieve

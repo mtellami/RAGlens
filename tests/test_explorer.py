@@ -1,15 +1,22 @@
 """Regression tests for repository snapshots and browser-facing search."""
 
 import subprocess
+import sys
 from pathlib import Path
+from threading import Event
 from time import monotonic, sleep
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from src.explorer import Explorer
-from src.generation import GeneratedAnswer, Generator
+from benchmarks import vite_generation
+from benchmarks.vite import Benchmark, Question
+from src.explorer import Explorer, SearchResults
+from src.generation import ANSWER_MODELS, DEFAULT_MODEL, GeneratedAnswer
+from src.generation import Generator
+from src.index import build_index, open_retriever
+from src.models import RetrievalAlgorithm
 from src.repositories import RepositoryStore
 from web.server import create_app
 
@@ -115,6 +122,27 @@ def test_symbol_navigation(tmp_path: Path) -> None:
     assert matches[0].file_path == "broken.py"
 
 
+def test_tfidf_ranking_and_rebuild(tmp_path: Path) -> None:
+    """Score by cosine similarity and invalidate postings after reindexing."""
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    first, second = corpus / "first.txt", corpus / "second.txt"
+    first.write_text("solar solar solar", encoding="utf-8")
+    second.write_text("solar lunar lunar lunar lunar", encoding="utf-8")
+    index = tmp_path / "index"
+    build_index(corpus, index, 2000)
+    with open_retriever(index, RetrievalAlgorithm.TFIDF) as retrieve:
+        assert retrieve("solar", 1)[0].file_path.endswith("first.txt")
+        assert retrieve("lunar", 1)[0].file_path.endswith("second.txt")
+        assert retrieve("unseen", 1) == []
+        assert retrieve("solar", 0) == []
+    first.write_text("stellar stellar stellar", encoding="utf-8")
+    build_index(corpus, index, 2000)
+    with open_retriever(index, RetrievalAlgorithm.TFIDF) as retrieve:
+        assert len(retrieve("solar", 5)) == 1
+        assert retrieve("stellar", 1)[0].file_path.endswith("first.txt")
+
+
 class _Engine(Generator):
     """Generate predictable answers or an error for background job tests."""
 
@@ -163,6 +191,16 @@ def test_web_import_and_answer(
         return _git(checkout, "rev-parse", "HEAD")
 
     monkeypatch.setattr("src.repositories._fetch", fetch)
+
+    def encode(texts: list[str]) -> list[list[tuple[str, float]]]:
+        """Give related words the same learned dimension for this fixture."""
+        return [
+            [("42", 1.0)] if "daylight" in text or text == "sunshine" else []
+            for text in texts
+        ]
+
+    monkeypatch.setattr("src.sparse._splade_model", lambda: None)
+    monkeypatch.setattr("src.sparse.splade_encode", encode)
     frontend = tmp_path / "dist"
     static = frontend / "assets"
     static.mkdir(parents=True)
@@ -171,11 +209,22 @@ def test_web_import_and_answer(
     )
     (static / "app.js").write_text("export {};", encoding="utf-8")
     monkeypatch.setattr("web.server._DIST", frontend)
-    app = create_app(tmp_path / "workspace", generator=_Engine("test"))
+    custom_model = str(tmp_path / "local-model")
+    started_models: list[str] = []
+
+    def make_engine(model: str) -> Generator:
+        started_models.append(model)
+        return _Engine(model)
+
+    monkeypatch.setattr("web.server.Generator", make_engine)
+    app = create_app(tmp_path / "workspace", custom_model)
     with TestClient(app, base_url="http://localhost") as client:
         home = client.get("/")
         assert home.status_code == 200 and "/assets/app.js" in home.text
         assert client.get("/assets/app.js").text == "export {};"
+        settings = client.get("/api/settings").json()
+        assert settings["model"] == custom_model
+        assert settings["models"] == [custom_model, *ANSWER_MODELS]
         endpoint = "/api/imports"
         url = "https://github.com/example/fixture"
         invalid = client.post(endpoint, json={"url": "file:///tmp"})
@@ -189,9 +238,14 @@ def test_web_import_and_answer(
         assert response.status_code == 202
         imported = _job(client, response.json()["job_id"])
         assert imported["state"] == "ready"
+        assert imported["import_stage"] == "saving"
         snapshot = imported["result"]
         assert snapshot["files"] == 1
         assert snapshot["commit"] == _git(upstream, "rev-parse", "release")
+        repeated = client.post(endpoint, json={"url": url, "ref": "release"})
+        reused = _job(client, repeated.json()["job_id"])
+        assert reused["result"] == snapshot
+        assert reused["import_stage"] == "reading"
         default = client.post(endpoint, json={"url": url}).json()
         current = _job(client, default["job_id"])["result"]
         assert current["files"] == 2 and current["id"] != snapshot["id"]
@@ -211,11 +265,60 @@ def test_web_import_and_answer(
         definitions = client.get(f"{location}/symbols?name=daylight").json()
         assert definitions[0]["kind"] == "function"
 
+        endpoint = f"{location}/questions"
+        largest = client.post(endpoint, json={**query, "k": 30})
+        assert largest.status_code == 200
+        assert largest.json()["sources"] == [hit]
+        for k in (4, 31):
+            outside_range = client.post(endpoint, json={**query, "k": k})
+            assert outside_range.status_code == 422
+        tfidf = client.post(endpoint, json={**query, "algorithm": "tfidf"})
+        assert tfidf.json()["sources"] == [hit]
+        invalid = client.post(endpoint, json={**query, "algorithm": "unknown"})
+        assert invalid.status_code == 422
+        invalid_model = client.post(
+            endpoint, json={**query, "model": "unknown"},
+        )
+        assert invalid_model.status_code == 422
+        selected = ANSWER_MODELS[1]
+        skipped = client.post(endpoint, json={**query, "model": selected})
+        assert skipped.json()["job_id"] is None
+        empty = client.post(endpoint, json={
+            "question": "unfindableword", "model": selected,
+        })
+        assert empty.json()["job_id"] is None
+        assert started_models == [custom_model]
+        for generate in (False, True):
+            response = client.post(endpoint, json={
+                "question": "sunshine", "algorithm": "splade",
+                "generate": generate,
+            })
+            ranked = _job(client, response.json()["retrieval_job_id"])
+            assert ranked["state"] == "ready"
+            assert ranked["result"]["sources"] == [hit]
+            answer_id = ranked["result"]["job_id"]
+            if generate:
+                assert _job(client, answer_id)["result"]["evidence"] == {
+                    "1": hit["id"],
+                }
+            else:
+                assert answer_id is None
+
         query["generate"] = True
         result = client.post(f"{location}/questions", json=query).json()
         answer = _job(client, result["job_id"])
         assert answer["state"] == "ready"
         assert answer["result"]["evidence"] == {"1": hit["id"]}
+        assert answer["result"]["model"] == custom_model
+        for model in (selected, selected, DEFAULT_MODEL, selected):
+            switched = client.post(endpoint, json={**query, "model": model})
+            job = _job(client, switched.json()["job_id"])
+            assert job["state"] == "ready"
+            assert job["result"]["model"] == model
+            assert job["result"]["evidence"] == {"1": hit["id"]}
+        assert started_models == [
+            custom_model, selected, DEFAULT_MODEL, selected,
+        ]
         query["question"] = "daylight fail"
         result = client.post(f"{location}/questions", json=query).json()
         assert result["sources"]
@@ -238,3 +341,113 @@ def test_web_import_and_answer(
         response = client.get(f"{location}/files/{hit['file_id']}")
         assert response.status_code == 404
         assert client.delete(location).status_code == 404
+
+
+def test_splade_index_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Publish completed batches during a cold build and reuse the index."""
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    for index in range(9):
+        (corpus / f"sample{index}.txt").write_text(
+            f"Daylight example {index}\n", encoding="utf-8",
+        )
+    workspace = tmp_path / "workspace"
+    snapshot = RepositoryStore(workspace).import_source(str(corpus))
+    second_batch, release = Event(), Event()
+    encoded: list[str] = []
+
+    def encode(texts: list[str]) -> list[list[tuple[str, float]]]:
+        encoded.extend(texts)
+        if len(encoded) == 9:
+            second_batch.set()
+            assert release.wait(5)
+        return [[("42", 1.0)] for _ in texts]
+
+    monkeypatch.setattr("src.sparse._splade_model", lambda: None)
+    monkeypatch.setattr("src.sparse.splade_encode", encode)
+    app = create_app(workspace)
+    with TestClient(app, base_url="http://localhost") as client:
+        payload = {"question": "daylight", "algorithm": "splade",
+                   "generate": False}
+        endpoint = f"/api/snapshots/{snapshot.id}/questions"
+        job_id = client.post(endpoint, json=payload).json()["retrieval_job_id"]
+        try:
+            assert second_batch.wait(5)
+            job = client.get(f"/api/jobs/{job_id}").json()
+            assert job["state"] == "running"
+            assert job["progress"] == {"completed": 8, "total": 9}
+            assert "8 / 9" in job["message"]
+        finally:
+            release.set()
+        ready = _job(client, job_id)
+        assert ready["state"] == "ready" and ready["progress"] is None
+        warm = client.post(endpoint, json=payload).json()
+        warm_id = warm["retrieval_job_id"]
+        assert _job(client, warm_id)["result"] == ready["result"]
+        assert encoded.count("daylight") == 2 and len(encoded) == 11
+
+
+def test_generation_benchmark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Share ranked evidence across checkpoints and report prompt citations."""
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "cache.txt").write_text(
+        "Cache configuration\n", encoding="utf-8",
+    )
+    store = RepositoryStore(tmp_path / "workspace")
+    snapshot = store.import_source(str(corpus))
+    explorer = Explorer(store)
+    fixture = Benchmark(commit="pinned", questions=[
+        Question(group="docs", path="cache.txt", start=1, end=1,
+                 question="Cache configuration"),
+        Question(group="docs", path="cache.txt", start=1, end=1,
+                 question="Unfindableword"),
+    ])
+    queries: list[str] = []
+    inputs: dict[str, list[list[str]]] = {}
+    original_query = explorer.query
+
+    def query(
+        snapshot_id: str, question: str, k: int, algorithm: RetrievalAlgorithm,
+    ) -> SearchResults:
+        assert k == 5 and algorithm == RetrievalAlgorithm.BM25
+        queries.append(question)
+        return original_query(snapshot_id, question, k, algorithm)
+
+    class BenchmarkEngine(_Engine):
+        def generate(
+            self, question: str, excerpts: list[str],
+        ) -> GeneratedAnswer:
+            inputs.setdefault(self.model_name, []).append(excerpts)
+            evidence = [0] if excerpts else []
+            return GeneratedAnswer("Answer", evidence, len(excerpts))
+
+    report_file = tmp_path / "out" / "benchmark.json"
+    monkeypatch.setattr(
+        vite_generation, "load_benchmark",
+        lambda _: (explorer, snapshot, fixture),
+    )
+    monkeypatch.setattr(explorer, "query", query)
+    monkeypatch.setattr(vite_generation, "Generator", BenchmarkEngine)
+    monkeypatch.setattr(
+        sys, "argv", ["vite_generation", "--output", str(report_file)],
+    )
+    vite_generation.main()
+
+    report = vite_generation.GenerationReport.model_validate_json(
+        report_file.read_bytes()
+    )
+    assert queries == [row.question for row in fixture.questions]
+    assert [run.model for run in report.runs] == list(ANSWER_MODELS)
+    ranked = report.questions[0]
+    hit = ranked.search.sources[0]
+    assert ranked.reference_excerpt == "Cache configuration\n"
+    for run in report.runs:
+        assert inputs[run.model] == inputs[DEFAULT_MODEL]
+        assert run.answers[0].answer.evidence == {1: hit.id}
+        assert run.answers[1].answer.evidence == {}
+        assert run.warm_median_ms == run.answers[0].elapsed_ms

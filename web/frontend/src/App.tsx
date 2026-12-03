@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import logo from "./logo.png";
-import { errorNotice, request, waitForJob, type Notice, type Snapshot } from "./api";
+import { DEFAULT_TOP_K, errorNotice, request, waitForJob, type Notice, type RetrievalAlgorithm, type Snapshot } from "./api";
 import { Explorer } from "./Explorer";
 import { animateImportSteps, ImportProgress } from "./ImportProgress";
 import { Status } from "./Panels";
@@ -11,10 +11,12 @@ export function App() {
   const [snapshotNotice, setSnapshotNotice] = useState<Notice>();
   const [refreshing, setRefreshing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [importNotice, setImportNotice] = useState<Notice>();
   const [importStep, setImportStep] = useState<number>();
   const [importRevision, setImportRevision] = useState(0);
   const [question, setQuestion] = useState("");
+  const [algorithm, setAlgorithm] = useState<RetrievalAlgorithm>("bm25");
+  const [answerModel, setAnswerModel] = useState("");
+  const [topK, setTopK] = useState(DEFAULT_TOP_K);
   const [symbol, setSymbol] = useState("");
   const importDialog = useRef<HTMLDialogElement>(null);
   const repositoryUrl = useRef<HTMLInputElement>(null);
@@ -78,19 +80,16 @@ export function App() {
     const { signal } = controller;
 
     setImportStep(0);
-    setImportNotice({ text: "Starting import…" });
     importDialog.current?.close();
     try {
-      const job = request<{ job_id: string }>("/api/imports", {
+      const animation = animateImportSteps(setImportStep, signal);
+      const { job_id } = await request<{ job_id: string }>("/api/imports", {
         body: { url, ref }, signal,
-      }).then(({ job_id }) => waitForJob<Snapshot>(
-        job_id, (_state, text) => setImportNotice({ text }), signal,
-      )).then((imported) => {
-        if (!signal.aborted) setImportNotice({ text: "Repository ready." });
-        return imported;
       });
-      const [imported] = await Promise.all([job, animateImportSteps(setImportStep, signal)]);
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      const imported = await waitForJob<Snapshot>(
+        job_id, (job) => animation.advance(job.import_stage), signal,
+      );
+      await animation.finish();
       if (signal.aborted) return;
 
       refreshRequest.current?.abort();
@@ -99,11 +98,9 @@ export function App() {
       setSnapshots((items) => [imported, ...items.filter((item) => item.id !== imported.id)]);
       setSnapshotId(imported.id);
       setImportRevision((revision) => revision + 1);
-      setImportNotice(undefined);
       importDialog.current?.close();
     } catch (error) {
       if (!signal.aborted) {
-        setImportNotice(undefined);
         setSnapshotNotice(errorNotice(error));
       }
     } finally {
@@ -182,18 +179,12 @@ export function App() {
       </dialog>
       <main className="min-h-[calc(100dvh-4rem)]">
         {importing ? (
-          <div className="explore-enter grid min-h-[calc(100dvh-4rem)] place-items-center p-6">
-            <section className="w-full max-w-xl rounded-xl border border-edge bg-panel p-6 sm:p-8">
-              <h1 className="text-center text-lg font-semibold tracking-tight">Importing repository</h1>
-              <p className="mt-2 text-center text-sm text-muted">Preparing your codebase to explore</p>
-              <div className="mt-6">
-                <ImportProgress step={importStep} notice={importNotice} />
-              </div>
-            </section>
-          </div>
+          <ImportProgress step={importStep} />
         ) : (
           <Explorer key={`${snapshotId}:${importRevision}`} snapshotId={snapshotId}
-            question={question} setQuestion={setQuestion} symbol={symbol} setSymbol={setSymbol} />
+            question={question} setQuestion={setQuestion} algorithm={algorithm} setAlgorithm={setAlgorithm}
+            answerModel={answerModel} setAnswerModel={setAnswerModel} topK={topK} setTopK={setTopK}
+            symbol={symbol} setSymbol={setSymbol} />
         )}
       </main>
     </>
