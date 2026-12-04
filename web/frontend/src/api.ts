@@ -6,7 +6,13 @@ export type Snapshot = {
   chunks: number;
 };
 
-export type AppSettings = { model: string; models: string[]; sqlite_version: string };
+export type AppSettings = {
+  model: string;
+  models: string[];
+  sqlite_version: string;
+  read_only: boolean;
+  algorithms: RetrievalAlgorithm[];
+};
 
 export const algorithmNames = { tfidf: "TF-IDF", bm25: "BM25", splade: "SPLADE" };
 export type RetrievalAlgorithm = keyof typeof algorithmNames;
@@ -30,6 +36,7 @@ export type RankedQuestion = {
   job_id: string | null;
   generation_error: string | null;
   answer_model: string | null;
+  answer: Answer | null;
 };
 export type QuestionResult = RankedQuestion | { retrieval_job_id: string };
 export type IndexProgress = { completed: number; total: number };
@@ -49,11 +56,11 @@ export function errorNotice(error: unknown): Notice {
   };
 }
 
-export async function request<T>(
+async function fetchResponse(
   path: string,
   { body, signal, method = body ? "POST" : "GET" }:
     { body?: object; signal?: AbortSignal; method?: "GET" | "POST" | "DELETE" } = {},
-): Promise<T> {
+): Promise<Response> {
   const response = await fetch(path, {
     signal, method,
     ...(body && {
@@ -66,8 +73,47 @@ export async function request<T>(
     const detail = error?.detail;
     throw new Error(typeof detail === "string" ? detail : `Request failed (${response.status}).`);
   }
-  const result: T = await response.json();
-  return result;
+  return response;
+}
+
+export async function request<T>(
+  path: string, options?: Parameters<typeof fetchResponse>[1],
+): Promise<T> {
+  const response = await fetchResponse(path, options);
+  return response.json();
+}
+
+export async function streamQuestion(
+  path: string,
+  body: object,
+  signal: AbortSignal,
+  onRanked: (ranked: RankedQuestion) => Promise<void>,
+): Promise<RankedQuestion> {
+  const response = await fetchResponse(path, { body: { ...body, stream: true }, signal });
+  const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader();
+  if (!reader) throw new Error("The answer stream is unavailable.");
+
+  let buffer = "";
+  let ranked = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const result: RankedQuestion = JSON.parse(line);
+        signal.throwIfAborted();
+        if (ranked) return result;
+        ranked = true;
+        await onRanked(result);
+        signal.throwIfAborted();
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  throw new Error("The answer stream ended early. Try again.");
 }
 
 export async function waitForJob<T>(

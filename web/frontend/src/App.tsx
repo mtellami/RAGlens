@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import logo from "./logo.png";
-import { DEFAULT_TOP_K, errorNotice, request, waitForJob, type Notice, type RetrievalAlgorithm, type Snapshot } from "./api";
+import { DEFAULT_TOP_K, errorNotice, request, waitForJob, type AppSettings, type Notice, type RetrievalAlgorithm, type Snapshot } from "./api";
 import { Explorer } from "./Explorer";
 import { animateImportSteps, ImportProgress } from "./ImportProgress";
 import { Status } from "./Panels";
@@ -9,6 +9,8 @@ export function App() {
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   const [snapshotId, setSnapshotId] = useState("");
   const [snapshotNotice, setSnapshotNotice] = useState<Notice>();
+  const [settings, setSettings] = useState<AppSettings>();
+  const [settingsNotice, setSettingsNotice] = useState<Notice>();
   const [refreshing, setRefreshing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [importStep, setImportStep] = useState<number>();
@@ -24,6 +26,7 @@ export function App() {
   const refreshRequest = useRef<AbortController>(null);
   const snapshot = snapshots.find((item) => item.id === snapshotId);
   const importing = importStep !== undefined;
+  const readOnly = settings?.read_only;
 
   const loadSnapshots = useCallback(async () => {
     refreshRequest.current?.abort();
@@ -46,8 +49,16 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void request<AppSettings>("/api/settings", { signal }).then((result) => {
+      if (!signal.aborted) setSettings(result);
+    }).catch((error) => {
+      if (!signal.aborted) setSettingsNotice(errorNotice(error));
+    });
     void loadSnapshots();
     return () => {
+      controller.abort();
       refreshRequest.current?.abort();
       importRequest.current?.abort();
     };
@@ -122,7 +133,7 @@ export function App() {
           <select id="snapshots" value={snapshotId} disabled={deleting}
             onChange={(event) => setSnapshotId(event.target.value)}
             className="field h-9 truncate bg-card py-0 font-mono">
-            <option value="">Choose a snapshot</option>
+            {(!readOnly || !snapshotId) && <option value="">Choose a snapshot</option>}
             {snapshots.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name} · {(item.commit ?? item.id).slice(0, 8)}
@@ -133,15 +144,15 @@ export function App() {
             aria-label="Refresh snapshots" title="Refresh snapshots" onClick={() => void loadSnapshots()}>
             <span aria-hidden="true">↻</span>
           </button>
-          <button className="button size-9 px-0 hover:border-error hover:text-error" type="button"
-            disabled={!snapshot || refreshing || deleting || importing}
+          {!readOnly && <button className="button size-9 px-0 hover:border-error hover:text-error" type="button"
+            disabled={!settings || !snapshot || refreshing || deleting || importing}
             aria-label="Delete snapshot" title="Delete snapshot from RAGlens"
             onClick={() => void deleteSnapshot()}>
             <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
               strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M4 7h16M10 7V4h4v3m4 0-1 13H7L6 7m4 4v5m4-5v5" />
             </svg>
-          </button>
+          </button>}
         </div>
         {snapshot && (
           <p className="text-xs whitespace-nowrap text-muted sm:ml-auto">
@@ -149,7 +160,8 @@ export function App() {
           </p>
         )}
         <button type="button" className={`button primary ${snapshot ? "" : "sm:ml-auto"}`}
-          disabled={deleting || importing}
+          disabled={!settings || readOnly || deleting || importing}
+          title={readOnly ? "The demo uses a preloaded repository" : undefined}
           onClick={() => {
             importDialog.current?.showModal();
             if (!importing) repositoryUrl.current?.focus();
@@ -182,6 +194,7 @@ export function App() {
           <ImportProgress step={importStep} />
         ) : (
           <Explorer key={`${snapshotId}:${importRevision}`} snapshotId={snapshotId} snapshotChunks={snapshot?.chunks}
+            settings={settings} settingsNotice={settingsNotice}
             question={question} setQuestion={setQuestion} algorithm={algorithm} setAlgorithm={setAlgorithm}
             answerModel={answerModel} setAnswerModel={setAnswerModel} topK={topK} setTopK={setTopK}
             symbol={symbol} setSymbol={setSymbol} />

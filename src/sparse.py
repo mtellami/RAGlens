@@ -64,9 +64,12 @@ def _cached(path: Path, signature: str) -> sqlite3.Connection | None:
 def open_postings(
     base: Path, source: sqlite3.Connection, signature: str, name: str,
     version: str, populate: Callable[[sqlite3.Connection], None],
+    *, cache_directory: Path | None = None,
 ) -> sqlite3.Connection:
     """Publish complete derived postings atomically and open them."""
-    path = base.with_name(f"{name}.sqlite3")
+    if cache_directory is not None:
+        cache_directory.mkdir(parents=True, exist_ok=True)
+    path = (cache_directory or base.parent) / f"{name}.sqlite3"
     cache_key = f"{version}:{signature}"
     conn = _cached(path, cache_key)
     if conn is not None:

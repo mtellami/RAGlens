@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "build": {
+    "env": {
+      "CMAKE_ARGS": "-DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CUDA=OFF -DLLAMA_CURL=OFF",
+      "CMAKE_BUILD_PARALLEL_LEVEL": "2"
+    }
+  },
+  "functions": {
+    "app.py": {
+      "maxDuration": 120,
+      "includeFiles": "{demo_workspace,web/frontend/dist}/**"
+    }
+  }
+}

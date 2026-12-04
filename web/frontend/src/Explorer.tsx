@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  algorithmNames, DEFAULT_TOP_K, errorNotice, fileLabel, MAX_TOP_K, request, waitForJob,
+  algorithmNames, DEFAULT_TOP_K, errorNotice, fileLabel, MAX_TOP_K, request, streamQuestion, waitForJob,
   type Answer, type AppSettings, type IndexProgress, type Notice, type QuestionResult, type RankedQuestion,
   type RetrievalAlgorithm, type Source, type SymbolMatch,
 } from "./api";
@@ -30,10 +30,12 @@ function waitForPipelineMotion(milliseconds: number) {
 
 export function Explorer({
   snapshotId, snapshotChunks, question, setQuestion, algorithm, setAlgorithm, answerModel, setAnswerModel,
-  topK, setTopK, symbol, setSymbol,
+  topK, setTopK, symbol, setSymbol, settings, settingsNotice,
 }: {
   snapshotId: string;
   snapshotChunks?: number;
+  settings?: AppSettings;
+  settingsNotice?: Notice;
   question: string;
   setQuestion: (value: string) => void;
   algorithm: RetrievalAlgorithm;
@@ -50,8 +52,6 @@ export function Explorer({
   const [symbolNotice, setSymbolNotice] = useState<Notice>();
   const [references, setReferences] = useState(false);
   const [skipGeneration, setSkipGeneration] = useState(false);
-  const [settings, setSettings] = useState<AppSettings>();
-  const [settingsNotice, setSettingsNotice] = useState<Notice>();
   const [file, setFile] = useState<OpenFile>();
   const [sourceNotice, setSourceNotice] = useState<Notice>();
   const sourceDialog = useRef<HTMLDialogElement>(null);
@@ -79,14 +79,28 @@ export function Explorer({
     const signal = begin("query");
     let view: QueryView = { sources: [], generate, algorithm, k: topK };
     const ranking = `Ranking excerpts with ${algorithmNames[algorithm]}…`;
+    const hostedGeneration = settings?.read_only && generate;
     setQuery({ ...view, phase: "ranking", notice: { text: ranking } });
     const scan = waitForPipelineMotion(900);
+    const path = `${endpoint}/questions`;
+    const body = { question, generate, algorithm, k: topK, model: generate && answerModel ? answerModel : undefined };
 
     try {
-      const response = await request<QuestionResult>(`${endpoint}/questions`, {
-        body: { question, generate, algorithm, k: topK, model: generate && answerModel ? answerModel : undefined },
-        signal,
-      });
+      const response = hostedGeneration
+        ? await streamQuestion(path, body, signal, async (ranked) => {
+          await scan;
+          if (signal.aborted || !ranked.sources.length) return;
+          view = { ...view, sources: ranked.sources, model: ranked.answer_model ?? undefined };
+          setQuery({ ...view, phase: "queued" });
+          await waitForPipelineMotion(950);
+          if (signal.aborted) return;
+          setQuery({
+            ...view, phase: "generating",
+            notice: { text: "Qwen is preparing an answer. The first answer may take longer while the model loads." },
+          });
+          await waitForPipelineMotion(500);
+        })
+        : await request<QuestionResult>(path, { body, signal });
       const result = "retrieval_job_id" in response
         ? await waitForJob<RankedQuestion>(response.retrieval_job_id, (job) => {
           if (!signal.aborted && job.state !== "ready") {
@@ -124,7 +138,7 @@ export function Explorer({
         let notice: Notice | undefined;
         if (result.generation_error) notice = { text: result.generation_error, error: true };
         else if (!view.sources.length) notice = { text: "No relevant sources found." };
-        setQuery({ ...view, notice });
+        setQuery({ ...view, answer: result.answer ?? undefined, notice });
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -137,17 +151,6 @@ export function Explorer({
   function stopWaiting() {
     pending.current.query?.abort();
     setQuery({ sources: [], notice: { text: "Stopped waiting for results." } });
-  }
-
-  async function openSettings() {
-    settingsDialog.current?.showModal();
-    if (settings) return;
-    try {
-      setSettings(await request<AppSettings>("/api/settings"));
-      setSettingsNotice(undefined);
-    } catch (error) {
-      setSettingsNotice(errorNotice(error));
-    }
   }
 
   async function openSource(source: Source) {
@@ -184,7 +187,8 @@ export function Explorer({
   }
 
   const queryNotice = query.phase === "queued" ? { text: "Sending selected excerpts to the model…" } : query.notice;
-  const showResults = query.sources.length > 0 && (!query.generate || Boolean(query.answer));
+  const showResults = query.sources.length > 0
+    && (settings?.read_only || !query.generate || Boolean(query.answer) || !query.phase);
 
   return (
     <main className="explore-enter mx-auto w-full max-w-6xl px-4 pt-10 pb-12 sm:px-8 sm:pt-16 lg:px-10">
@@ -192,7 +196,9 @@ export function Explorer({
         <h1 id="question-heading" className={`${snapshotId ? "mb-6" : "mb-2"} text-3xl font-semibold tracking-tight sm:text-4xl`}>
           Explore a codebase
         </h1>
-        {!snapshotId && <p className="mb-6 text-sm text-muted">Add a repository to start asking questions.</p>}
+        {!snapshotId && settings && !settings.read_only && (
+          <p className="mb-6 text-sm text-muted">Add a repository to start asking questions.</p>
+        )}
         <form onSubmit={submitQuestion}
           className="flex flex-col gap-2 rounded-xl border border-edge bg-panel p-2 focus-within:border-accent sm:flex-row sm:items-center">
           <label htmlFor="question" className="sr-only">Question or search query</label>
@@ -214,7 +220,7 @@ export function Explorer({
               Skip generation
             </label>
             <button type="button" aria-label="Explore parameters"
-              title="Explore parameters" onClick={() => void openSettings()} className="button size-10 px-0">
+              title="Explore parameters" onClick={() => settingsDialog.current?.showModal()} className="button size-10 px-0">
               <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.75"
                 strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M4 7h9m4 0h3M4 17h3m4 0h9" />
@@ -260,8 +266,8 @@ export function Explorer({
             <label className="grid gap-1.5 text-xs text-muted">Ranking algorithm
               <select className="field" value={algorithm}
                 onChange={(event) => setAlgorithm(event.target.value as RetrievalAlgorithm)}>
-                {Object.entries(algorithmNames).map(([value, name]) => (
-                  <option key={value} value={value}>{name}</option>
+                {(settings?.algorithms ?? ["bm25" as const]).map((value) => (
+                  <option key={value} value={value}>{algorithmNames[value]}</option>
                 ))}
               </select>
             </label>
@@ -285,7 +291,8 @@ export function Explorer({
           <section className="grid gap-3 rounded-lg border border-edge bg-card p-4">
             <h3 className="text-sm font-semibold">Model</h3>
             <label className="grid gap-1.5 text-xs text-muted">Answer generation model
-              <select className="field" value={answerModel || settings?.model || ""} disabled={!settings}
+              <select className="field" value={answerModel || settings?.model || ""}
+                disabled={!settings || settings.models.length === 1}
                 onChange={(event) => setAnswerModel(event.target.value)}>
                 {settings ? settings.models.map((model) => (
                   <option key={model} value={model}>{model}</option>

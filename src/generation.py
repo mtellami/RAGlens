@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from .index import read_source
 from .models import MinimalAnswer, MinimalSearchResults, MinimalSource
@@ -31,6 +31,29 @@ class GeneratedAnswer:
     text: str
     evidence: list[int]
     prompt_tokens: int = 0
+
+
+class AnswerGenerator(Protocol):
+    """Generate an answer from numbered excerpts."""
+
+    def generate(self, question: str, excerpts: list[str]) -> GeneratedAnswer:
+        """Return answer text and indexes of the supplied evidence."""
+        ...
+
+
+def answer_messages(
+    question: str, excerpts: list[str], *, cite: bool,
+) -> list[dict[str, str]]:
+    """Build the shared evidence-grounded chat prompt."""
+    evidence = "\n\n".join(excerpts)
+    system = _SYSTEM_PROMPT
+    if cite:
+        system += " Cite supporting excerpts by number, such as [1]."
+    return [
+        {"role": "system", "content": system},
+        {"role": "user",
+         "content": f"Sources:\n{evidence}\n\nQuestion: {question}"},
+    ]
 
 
 def _excerpt(source: MinimalSource, corpus: Path) -> str:
@@ -76,15 +99,7 @@ class Generator:
         self, question: str, excerpts: list[str], cite: bool,
     ) -> list[int]:
         """Render the exact prompt using the selected model's chat template."""
-        evidence = "\n\n".join(excerpts)
-        system = _SYSTEM_PROMPT
-        if cite:
-            system += " Cite supporting excerpts by number, such as [1]."
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user",
-             "content": f"Sources:\n{evidence}\n\nQuestion: {question}"},
-        ]
+        messages = answer_messages(question, excerpts, cite=cite)
         options = (
             {"enable_thinking": False}
             if self.model.config.model_type.startswith("qwen3") else {}

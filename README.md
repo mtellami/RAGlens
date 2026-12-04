@@ -52,6 +52,24 @@ browser. Local imports capture current edits and non-ignored new files.
 uv run python -m src import_repo /path/to/checkout
 ```
 
+### Deploy the demo to Vercel
+
+The hosted demo opens one read-only [vLLM v0.10.1 snapshot](https://github.com/vllm-project/vllm/releases/tag/v0.10.1).
+It supports BM25, TF-IDF, source and symbol navigation, and answers from
+Qwen3-0.6B. FastAPI serves the frontend and reads the bundled SQLite index.
+On the first answer in a new function instance, it downloads the verified
+quantized Qwen weights into temporary storage. Subsequent answers in the same
+instance reuse the weights.
+
+```sh
+make web-build
+uv run python -m web.prepare_demo /tmp/raglens-demo
+vercel deploy --cwd /tmp/raglens-demo
+```
+
+Use a new staging directory for each build. For subsequent deployments, link
+that directory to the existing demo project. Add `--prod` for its production URL.
+
 ### Use snapshots from the CLI
 
 ```sh

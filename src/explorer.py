@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel
 
-from .generation import Generator
+from .generation import AnswerGenerator
 from .index import open_index, open_retriever, read_source, source_file_id
 from .models import MinimalSource, ProgressReporter, RetrievalAlgorithm
 from .repositories import RepositoryStore, Snapshot
@@ -79,9 +79,12 @@ class SourceText:
 class Explorer:
     """Use the same snapshot lookup for both CLI and HTTP callers."""
 
-    def __init__(self, store: RepositoryStore) -> None:
+    def __init__(
+        self, store: RepositoryStore, *, cache_directory: Path | None = None,
+    ) -> None:
         """Set the workspace used for source and index reads."""
         self.store = store
+        self.cache_directory = cache_directory
 
     def _read(self, directory: Path, path: str) -> str:
         """Read only a source file within the snapshot."""
@@ -139,6 +142,8 @@ class Explorer:
             directory, algorithm,
             source=lambda path: self._read(directory, path),
             progress=progress,
+            cache_directory=(self.cache_directory / snapshot_id
+                             if self.cache_directory is not None else None),
         ) as retrieve:
             for hit in retrieve(question, k):
                 path = hit.file_path
@@ -157,7 +162,7 @@ class Explorer:
 
     @staticmethod
     def answer(
-        results: SearchResults, generator: Generator,
+        results: SearchResults, generator: AnswerGenerator,
     ) -> RepositoryAnswer:
         """Generate an answer and map utilized prompt numbers to source IDs."""
         reply = generator.generate(results.question, [

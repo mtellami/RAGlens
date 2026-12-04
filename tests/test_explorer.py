@@ -1,5 +1,6 @@
 """Regression tests for repository snapshots and browser-facing search."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -161,6 +162,58 @@ def _job(client: TestClient, job_id: str) -> dict[str, Any]:
             return result
         sleep(0.01)
     raise AssertionError("Background test job did not finish")
+
+
+def test_hosted_demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the snapshot read-only and return answers in one request."""
+    cache = tmp_path / "cache"
+    monkeypatch.setattr("web.server.gettempdir", lambda: str(cache))
+    source = tmp_path / "fixture"
+    source.mkdir()
+    (source / "story.py").write_text("def daylight(): return True\n")
+    workspace = tmp_path / "workspace"
+    snapshot = RepositoryStore(workspace).import_source(str(source))
+    model = "alibaba/qwen-3-14b"
+    app = create_app(workspace, model, demo_generator=_Engine(model))
+    with TestClient(app, base_url="http://raglens.example") as client:
+        settings = client.get("/api/settings").json()
+        assert settings["read_only"] and settings["models"] == [model]
+        assert set(settings["algorithms"]) == {"bm25", "tfidf"}
+        assert client.get("/api/snapshots").json() == [snapshot.model_dump()]
+        base = f"/api/snapshots/{snapshot.id}"
+        assert client.delete(base).status_code == 403
+        assert client.post(
+            "/api/imports", json={"url": "https://github.com/example/fixture"},
+        ).status_code == 403
+        for option in ({"model": DEFAULT_MODEL}, {"algorithm": "splade"}):
+            assert client.post(
+                f"{base}/questions", json={"question": "daylight", **option},
+            ).status_code == 422
+        result = client.post(
+            f"{base}/questions",
+            json={"question": "daylight", "algorithm": "tfidf"},
+            headers={"Origin": "https://raglens.example"},
+        ).json()
+        assert result["job_id"] is None
+        assert result["answer"]["model"] == model
+        hit = result["sources"][0]
+        assert result["answer"]["evidence"] == {"1": hit["id"]}
+        with client.stream(
+            "POST", f"{base}/questions",
+            json={
+                "question": "daylight", "algorithm": "tfidf", "stream": True,
+            },
+        ) as response:
+            assert response.status_code == 200
+            assert response.headers["content-type"] == "application/x-ndjson"
+            ranked, completed = map(json.loads, response.iter_lines())
+        assert ranked["sources"] == result["sources"]
+        assert ranked["answer_model"] == model
+        assert ranked["answer"] is None
+        assert completed == result
+        assert not (
+            workspace / "snapshots" / snapshot.id / "tfidf.sqlite3"
+        ).exists()
 
 
 def test_web_import_and_answer(

@@ -216,6 +216,7 @@ def open_retriever(
     processed: Path, algorithm: RetrievalAlgorithm = RetrievalAlgorithm.BM25,
     *, source: Callable[[str], str] | None = None,
     progress: ProgressReporter | None = None,
+    cache_directory: Path | None = None,
 ) -> Iterator[Callable[[str, int], list[MinimalSource]]]:
     """Select a ranker, lazily opening its index for the first real query."""
     if algorithm == RetrievalAlgorithm.BM25:
@@ -242,6 +243,7 @@ def open_retriever(
                     derived = sparse.open_postings(
                         base, conn, signature, "tfidf", "1",
                         lambda db: sparse.build_tfidf(conn, db, _STOP_WORDS),
+                        cache_directory=cache_directory,
                     )
                     postings = stack.enter_context(closing(derived))
                 vector = sparse.tfidf_query(postings, _query_tokens(question))
@@ -251,6 +253,7 @@ def open_retriever(
                     derived = sparse.open_postings(
                         base, conn, signature, "splade", sparse.SPLADE_VERSION,
                         lambda db: sparse.build_splade(conn, db, read, report),
+                        cache_directory=cache_directory,
                     )
                     postings = stack.enter_context(closing(derived))
                 report("Ranking excerpts with SPLADE…")

@@ -157,10 +157,12 @@ export function AnswerPanels({ answer, sources, onOpen }: {
               <dt className="order-1 text-xs text-muted">{context.length === 1 ? "excerpt" : "excerpts"}</dt>
               <dd className="text-lg font-semibold wrap-anywhere tabular-nums">{context.length.toLocaleString()}</dd>
             </div>
-            <div className="flex min-w-0 flex-col rounded-lg border border-edge bg-canvas px-3 py-2">
-              <dt className="order-1 text-xs text-muted">prompt tokens</dt>
-              <dd className="text-lg font-semibold wrap-anywhere tabular-nums">{answer.prompt_tokens.toLocaleString()}</dd>
-            </div>
+            {answer.prompt_tokens > 0 && (
+              <div className="flex min-w-0 flex-col rounded-lg border border-edge bg-canvas px-3 py-2">
+                <dt className="order-1 text-xs text-muted">prompt tokens</dt>
+                <dd className="text-lg font-semibold wrap-anywhere tabular-nums">{answer.prompt_tokens.toLocaleString()}</dd>
+              </div>
+            )}
           </dl>
           <ol className="space-y-1">
             {context.map(({ number, source }) => (
